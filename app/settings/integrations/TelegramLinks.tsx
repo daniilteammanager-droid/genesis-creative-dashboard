@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { TelegramEvent } from "@/lib/telegram/events";
 import type { TelegramLink } from "@/lib/telegram/links";
+import Select from "@/components/Select";
 
 const card = "card p-6";
 
@@ -41,9 +42,46 @@ function Schedule({ link, busy, save }: {
   );
 }
 
+// Автопауза: когда присылать и тихие часы — у привязки, где стоит хоть одна галочка автопаузы.
+const AP_SEND = [
+  { value: "change", label: "только когда что-то изменилось" },
+  { value: "every", label: "после каждого прогона" },
+  { value: "daily", label: "сводка раз в день" },
+];
+function AutopauseLine({ link, busy, save }: { link: TelegramLink; busy: boolean; save: (a: { send: string; dailyAt: string; quiet: string }) => void }) {
+  const [send, setSend] = useState<string>(link.autopause.send);
+  const [dailyAt, setDailyAt] = useState(link.autopause.dailyAt ?? "21:00");
+  const [quiet, setQuiet] = useState(link.autopause.quiet ?? "");
+  const changed = send !== link.autopause.send || (send === "daily" && dailyAt !== link.autopause.dailyAt) || quiet !== (link.autopause.quiet ?? "");
+  const input = "field py-1.5 text-xs";
+  return (
+    <div className="flex items-center gap-2 flex-wrap mt-2.5">
+      <span className="text-[12px] text-hint">Автопауза присылать</span>
+      <Select className="w-64" label="Когда присылать автопаузу" value={send} options={AP_SEND} onChange={setSend} />
+      {send === "daily" && <input type="text" value={dailyAt} onChange={(e) => setDailyAt(e.target.value)} aria-label="Время сводки" className={`${input} w-16`} />}
+      <span className="text-[12px] text-hint">тихие часы</span>
+      <input type="text" value={quiet} onChange={(e) => setQuiet(e.target.value)} placeholder="02:00-08:00" aria-label="Тихие часы" className={`${input} w-28`} />
+      <button type="button" disabled={busy || !changed} onClick={() => save({ send, dailyAt, quiet })}
+              className="btn btn-sm border-violet-800/40 text-violet-300 hover:bg-violet-900/20">
+        сохранить
+      </button>
+      <span className="text-[11px] text-hint">по Москве; вопросы и ошибки в сводку не копятся</span>
+    </div>
+  );
+}
+
 function placeLabel(l: TelegramLink): string {
   if (l.chatType === "private") return "личный чат";
-  return l.threadId ? "тема в группе" : "группа";
+  if (l.threadId) return l.threadName ? `тема «${l.threadName}»` : "тема в группе";
+  return l.chatTopics.length ? "группа с темами" : "группа";
+}
+
+// Список тем у галочки: первая строка — туда, куда шло до выбора темы.
+function topicOptions(l: TelegramLink) {
+  return [
+    { value: "", label: l.threadId ? l.threadName ?? "Тема привязки" : "Общая" },
+    ...l.chatTopics.map((t) => ({ value: String(t.id), label: t.name })),
+  ];
 }
 
 export default function TelegramLinks() {
@@ -75,11 +113,16 @@ export default function TelegramLinks() {
   }, [call]);
 
   // Первая загрузка без busy: состояние меняется только в колбэке ответа.
+  // Вернулся на вкладку (например, отправил /topic в Telegram) — список тем подтягивается сам.
   useEffect(() => {
-    fetch("/api/telegram/links")
+    const read = () => fetch("/api/telegram/links")
       .then((r) => r.json() as Promise<State & { error?: string }>)
       .then((d) => { if (d.error) throw new Error(d.error); setState(d); })
       .catch((e: Error) => setMsg({ ok: false, text: e.message }));
+    read();
+    const back = () => { if (document.visibilityState === "visible") read(); };
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
   }, []);
 
   const json = (method: string, body: unknown): RequestInit =>
@@ -94,6 +137,16 @@ export default function TelegramLinks() {
     const events = link.events.includes(key) ? link.events.filter((k) => k !== key) : [...link.events, key];
     const data = await call("/api/telegram/links", json("PATCH", { id: link.id, events }));
     if (data && state) setState({ ...state, links: data.links });
+  }
+
+  async function setTopic(link: TelegramLink, event: string, topic: string) {
+    const data = await call("/api/telegram/links", json("PATCH", { id: link.id, event, topic: topic ? Number(topic) : null }));
+    if (data && state) setState({ ...state, links: data.links });
+  }
+
+  async function copy(text: string) {
+    await navigator.clipboard.writeText(text).catch(() => null);
+    setMsg({ ok: true, text: `Скопировано: ${text}` });
   }
 
   async function unlink(id: string) {
@@ -112,7 +165,8 @@ export default function TelegramLinks() {
       <h2 className="text-lg font-semibold text-white mb-2">Telegram</h2>
       <p className="text-sm text-zinc-400 leading-relaxed mb-4">
         Бот команды присылает уведомления в личку, в группу или в тему группы. Привязок
-        может быть сколько угодно, и в каждой свой набор уведомлений.
+        может быть сколько угодно, и в каждой свой набор уведомлений. В группе с темами каждое
+        уведомление можно отправить в свою тему.
       </p>
 
       {state && !state.bot && (
@@ -139,16 +193,54 @@ export default function TelegramLinks() {
                       отвязать
                     </button>
                   </div>
-                  <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                    {state.events.map((e) => (
-                      <label key={e.key} title={e.hint} className="flex items-center gap-1.5 text-[12px] text-zinc-400 cursor-pointer">
-                        <input type="checkbox" disabled={busy} checked={l.events.includes(e.key)}
-                               onChange={() => toggle(l, e.key)} className="accent-violet-500" />
-                        {e.label}
-                        {!e.ready && <span className="text-[10px] text-hint">скоро</span>}
-                      </label>
-                    ))}
+                  <div className={l.chatTopics.length ? "grid xl:grid-cols-2 gap-x-6 gap-y-1" : "flex flex-wrap gap-x-4 gap-y-1.5"}>
+                    {state.events.map((e) => {
+                      const on = l.events.includes(e.key);
+                      const box = (
+                        <label title={e.hint} className={`flex items-center gap-1.5 text-[12px] text-zinc-400 cursor-pointer ${l.chatTopics.length ? "flex-1 min-w-0" : ""}`}>
+                          <input type="checkbox" disabled={busy} checked={on}
+                                 onChange={() => toggle(l, e.key)} className="accent-violet-500" />
+                          {e.label}
+                          {!e.ready && <span className="text-[10px] text-hint">скоро</span>}
+                        </label>
+                      );
+                      if (!l.chatTopics.length) return <div key={e.key}>{box}</div>;
+                      return (
+                        <div key={e.key} className="flex items-center gap-3 min-h-9">
+                          {box}
+                          {on
+                            ? <Select className="w-52 shrink-0" label={`Тема для «${e.label}»`} disabled={busy}
+                                      value={String(l.topics[e.key] ?? "")} options={topicOptions(l)}
+                                      onChange={(v) => setTopic(l, e.key, v)} />
+                            : <span className="w-52 shrink-0 pl-3 text-[12px] text-hint">не присылать</span>}
+                        </div>
+                      );
+                    })}
                   </div>
+                  {l.events.some((k) => k.startsWith("autopause_")) && (
+                    <AutopauseLine link={l} busy={busy}
+                                   save={async (autopause) => {
+                                     const data = await call("/api/telegram/links", json("PATCH", { id: l.id, autopause }));
+                                     if (data && state) { setState({ ...state, links: data.links }); setMsg({ ok: true, text: "Автопауза: сохранено" }); }
+                                   }} />
+                  )}
+                  {l.chatType === "supergroup" && (
+                    <div className="mt-3 rounded-xl border border-dashed border-line-strong bg-panel px-3.5 py-2.5 flex items-center gap-3 flex-wrap">
+                      <div className="flex-1 min-w-[240px] text-[12px] leading-relaxed text-zinc-400">
+                        {l.chatTopics.length > 0 && (
+                          <div>Темы группы: <span className="text-zinc-200">{l.chatTopics.map((t) => t.name).join(" · ")}</span></div>
+                        )}
+                        <div className="text-hint">
+                          {l.chatTopics.length ? "Нет нужной темы? Отправь" : "Разнести уведомления по темам группы: отправь"} в теме{" "}
+                          <code className="text-violet-300">/topic@{state.bot}</code> — она появится здесь. Новые темы бот запоминает сам.
+                        </div>
+                      </div>
+                      <button type="button" onClick={() => copy(`/topic@${state.bot}`)}
+                              className="btn btn-sm border-violet-800/40 text-violet-300 hover:bg-violet-900/20">
+                        скопировать команду
+                      </button>
+                    </div>
+                  )}
                   {l.events.includes("autocheck") && (
                     <Schedule link={l} busy={busy}
                               save={async (checkTimes, checkGroup) => {

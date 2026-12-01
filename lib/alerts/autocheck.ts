@@ -91,14 +91,14 @@ export function openCheckButton(day: string, group: CheckGroup, format?: "artem"
 }
 
 interface LinkRow {
-  id: string; user_id: string; chat_id: number; thread_id: number | null;
+  id: string; user_id: string; chat_id: number; thread_id: number | null; topics: Record<string, number> | null;
   check_times: string[]; check_group: ScheduleGroup; check_sent_slot: string | null;
 }
 
 export async function runAutocheck(at: Date = new Date()): Promise<{ due: number; sent: number; failed: number }> {
   const db = warehouse();
   const { data, error } = await db.from("telegram_links")
-    .select("id, user_id, chat_id, thread_id, check_times, check_group, check_sent_slot")
+    .select("id, user_id, chat_id, thread_id, topics, check_times, check_group, check_sent_slot")
     .contains("events", ["autocheck"]).neq("check_times", "{}");
   if (error) throw new Error(`telegram_links: ${error.message}`);
 
@@ -133,7 +133,7 @@ export async function runAutocheck(at: Date = new Date()): Promise<{ due: number
           text = link.check_group === "artem" ? artemMessage(r) : checkMessage(r);
           button = openCheckButton(day, group, link.check_group === "artem" ? "artem" : undefined);
         }
-        const n = await sendToLinks([link], text, button);
+        const n = await sendToLinks([link], text, button, "autocheck");
         sent += n;
         await db.from("check_log").insert({ user_id: me.id, kind: "schedule", text: typeof text === "string" ? text : text.text, sent: n });
       } catch (e) {

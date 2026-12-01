@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { getProfile } from "@/lib/auth/server";
 import { botUsername } from "@/lib/telegram/api";
 import { EVENTS, cleanEvents } from "@/lib/telegram/events";
-import { createLinkCode, deleteLink, listLinks, sendTest, setLinkEvents, setLinkSchedule } from "@/lib/telegram/links";
+import { createLinkCode, deleteLink, listLinks, sendTest, setLinkAutopause, setLinkEvents, setLinkSchedule, setLinkTopic } from "@/lib/telegram/links";
+import { parseQuiet, parseTime } from "@/lib/autopause/telegram";
 import { CHECK_GROUPS, parseCheckTimes } from "@/lib/alerts/autocheck";
 
 // Свои привязки Telegram. user_id всегда из сессии: чужую привязку не увидеть,
@@ -52,10 +53,23 @@ export async function PATCH(req: Request) {
   const me = await getProfile();
   if (!me) return NextResponse.json({ error: "Нужно войти" }, { status: 401 });
   try {
-    // Либо набор уведомлений, либо расписание авточека — что прислали.
-    const body = (await req.json()) as { id?: string; events?: unknown; checkTimes?: unknown; checkGroup?: string };
+    // Набор уведомлений, тема одного уведомления ({ event, topic }, topic null — как раньше) или расписание авточека.
+    const body = (await req.json()) as { id?: string; events?: unknown; event?: string; topic?: unknown; checkTimes?: unknown; checkGroup?: string;
+      autopause?: { send?: unknown; dailyAt?: unknown; quiet?: unknown } };
     if (!body.id) return fail("Нет id привязки", 400);
     if (body.events !== undefined) await setLinkEvents(me.id, body.id, cleanEvents(body.events));
+    if (body.event !== undefined) {
+      if (!cleanEvents([body.event]).length) return fail("Неизвестное уведомление", 400);
+      const topic = body.topic === null || body.topic === undefined ? null : Number(body.topic);
+      if (topic !== null && !Number.isSafeInteger(topic)) return fail("Тема — номер", 400);
+      await setLinkTopic(me.id, body.id, body.event, topic);
+    }
+    // Автопауза: когда присылать (change / every / daily + время сводки) и тихие часы.
+    if (body.autopause) {
+      const send = body.autopause.send;
+      if (send !== "change" && send !== "every" && send !== "daily") return fail("«Присылать» — change, every или daily", 400);
+      await setLinkAutopause(me.id, body.id, { send, dailyAt: send === "daily" ? parseTime(body.autopause.dailyAt) : null, quiet: parseQuiet(body.autopause.quiet) });
+    }
     if (body.checkTimes !== undefined) {
       const group = body.checkGroup ?? "campaign";
       if (!(CHECK_GROUPS as string[]).includes(group)) return fail("Неизвестный разрез чека", 400);

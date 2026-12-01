@@ -64,7 +64,7 @@ export function summaryRich(head: string, buyers: BuyerLine[], trouble: TroubleL
   return `${head}<h4>По баерам</h4>${table}${tail}`;
 }
 
-interface LinkRow { id: string; user_id: string; chat_id: number; thread_id: number | null; summary_sent_slot: string | null }
+interface LinkRow { id: string; user_id: string; chat_id: number; thread_id: number | null; topics: Record<string, number> | null; summary_sent_slot: string | null }
 interface Report { message: Rich; button: Record<string, unknown> }
 
 const ddmm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
@@ -121,7 +121,7 @@ export async function runDailySummary(at: Date = new Date()): Promise<{ due: num
   const db = warehouse();
   const day = mskDay(at), now = mskTime(at);
   const { data, error } = await db.from("telegram_links")
-    .select("id, user_id, chat_id, thread_id, summary_sent_slot")
+    .select("id, user_id, chat_id, thread_id, topics, summary_sent_slot")
     .contains("events", ["daily_summary"]);
   if (error) throw new Error(`telegram_links: ${error.message}`);
 
@@ -162,7 +162,7 @@ export async function runDailySummary(at: Date = new Date()): Promise<{ due: num
     if (me?.status === "active" && (me.role === "main" || me.role === "teamlead")) {
       try {
         texts ??= build(me);
-        for (const r of await texts) sent += await sendToLinks([link], r.message, r.button);
+        for (const r of await texts) sent += await sendToLinks([link], r.message, r.button, "daily_summary");
       } catch (e) {
         // Слот не отмечаем: следующий прогон в пределах получаса попробует снова.
         failed++;

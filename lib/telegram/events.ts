@@ -26,12 +26,20 @@ export const EVENTS: TelegramEvent[] = [
   { key: "junior_changes", label: "Изменения джуна", hint: "твой джун поставил на паузу, запустил или поменял бюджет в Live Manager, поменял твои ключи или подключения", ready: true, roles: ["buyer"] },
   { key: "ai_changes", label: "Изменения через AI", hint: "твой Claude или Codex поставил на паузу, запустил или поменял бюджет — что было и что стало", ready: true },
   { key: "ai_weekly", label: "AI-сводка недели", hint: "по понедельникам: что работает у каждого баера и у команды — владельцу и тимлиду", ready: true, roles: ["main", "teamlead"] },
+  // Автопауза (просьба Артёма 28.11.2026). Владельцу и тимлиду — по кабинетам всех баеров, если галочка стоит.
+  { key: "autopause_paused", label: "Автопауза: выключения", hint: "прогон выключил кампании — одно сообщение на прогон, все списком; «только предлагать» и пробный прогон — сюда же", ready: true },
+  { key: "autopause_resumed", label: "Автопауза: возвраты", hint: "выключенная по правилу кампания снова проходит правила и включена", ready: true },
+  { key: "autopause_question", label: "Автопауза: вопросы", hint: "правило сработало, но выполнено «Спросить» — кнопки «Выключить» и «Оставить»", ready: true },
+  { key: "autopause_error", label: "Автопауза: ошибки", hint: "пауза или возврат не прошли в Meta, данные неполные, кабинет забанен во время прогона", ready: true },
+  { key: "autopause_rules", label: "Автопауза: изменения правил", hint: "кто поменял правила и что было → стало", ready: true },
 ];
 
 export const EVENT_KEYS = EVENTS.map((e) => e.key);
 
-// Новая привязка получает всё: выключить лишнее проще, чем догадаться включить.
-export const DEFAULT_EVENTS = EVENT_KEYS;
+// Новая привязка получает всё: выключить лишнее проще, чем догадаться включить. Кроме изменений правил автопаузы —
+// у Артёма они по умолчанию выключены.
+export const DEFAULT_EVENTS = EVENT_KEYS.filter((k) => k !== "autopause_rules");
+export const AUTOPAUSE_EVENTS = EVENT_KEYS.filter((k) => k.startsWith("autopause_"));
 
 export function cleanEvents(input: unknown): string[] {
   if (!Array.isArray(input)) throw new Error("events — список ключей");

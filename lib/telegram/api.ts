@@ -79,10 +79,12 @@ export function splitMessage(text: string): string[] {
   return out;
 }
 
-export async function sendMessage(chatId: number, text: string, threadId?: number | null, extra: Record<string, unknown> = {}) {
+// Возвращает id последнего сообщения — под ним кнопки, его потом правят (автопауза).
+export async function sendMessage(chatId: number, text: string, threadId?: number | null, extra: Record<string, unknown> = {}): Promise<number | undefined> {
   const parts = splitMessage(text);
+  let last: number | undefined;
   for (const [i, part] of parts.entries()) {
-    await tg("sendMessage", {
+    last = (await tg<{ message_id: number }>("sendMessage", {
       chat_id: chatId,
       text: part,
       parse_mode: "HTML",
@@ -90,16 +92,17 @@ export async function sendMessage(chatId: number, text: string, threadId?: numbe
       ...(threadId ? { message_thread_id: threadId } : {}),
       // Кнопки — под последней частью, где сообщение заканчивается.
       ...(i === parts.length - 1 ? extra : {}),
-    });
+    }))?.message_id;
   }
+  return last;
 }
 
 // Rich message (Bot API 10.1+): таблицы и свёрнутые блоки одним сообщением, до 32 768 символов — не режем.
-export async function sendRich(chatId: number, html: string, threadId?: number | null, extra: Record<string, unknown> = {}) {
-  await tg("sendRichMessage", {
+export async function sendRich(chatId: number, html: string, threadId?: number | null, extra: Record<string, unknown> = {}): Promise<number | undefined> {
+  return (await tg<{ message_id: number }>("sendRichMessage", {
     chat_id: chatId,
     ...(threadId ? { message_thread_id: threadId } : {}),
     rich_message: { html, skip_entity_detection: true },
     ...extra,
-  });
+  }))?.message_id;
 }

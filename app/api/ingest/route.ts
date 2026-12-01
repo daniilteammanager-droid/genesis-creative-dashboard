@@ -15,6 +15,7 @@ import { syncAll as syncGr4 } from "@/lib/general-report-4/store";
 import { runQueue as runAiQueue } from "@/lib/ai/creo";
 import { runWeekly as runAiWeekly } from "@/lib/ai/summary";
 import { runTaskReminders } from "@/lib/tasks/store";
+import { tickAutopause } from "@/lib/autopause/run";
 
 // Точка входа для крона. Дёргает её VPS, на которой уже крутится воркер: у
 // бесплатного тарифа Vercel крон запускается раз в сутки, а нам нужен час и чаще.
@@ -78,6 +79,14 @@ export async function POST(req: Request) {
       const queue = await runAiQueue(200_000);
       const weekly = await runAiWeekly().catch((e) => `error: ${e instanceof Error ? e.message : e}`);
       return NextResponse.json({ kind: "ai", queue, weekly, reminders });
+    } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : "Ошибка" }, { status: 500 });
+    }
+  }
+  // Автопауза — раз в 15 минут, в :05/:20/:35/:50: придержанные уведомления; прогоны — на :05 и :35, после склада с Torro.
+  if (raw === "autopause") {
+    try {
+      return NextResponse.json({ kind: "autopause", ...(await tickAutopause()) });
     } catch (e) {
       return NextResponse.json({ error: e instanceof Error ? e.message : "Ошибка" }, { status: 500 });
     }

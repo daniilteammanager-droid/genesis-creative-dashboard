@@ -18,6 +18,8 @@ export const WORK_AREAS: { href: string; label: string; icon: IconName }[] = [
   { href: "/general-report-4", label: "General 4.0", icon: "table" },
   { href: "/autoupload", label: "Автозалив", icon: "rocket" },
   { href: "/antireject", label: "Антиотклон", icon: "shield" },
+  // Сама выключает кампании по правилам баера и включает обратно (просьба Артёма 28.11.2026).
+  { href: "/autopause", label: "Автопауза", icon: "pause" },
   { href: "/uniquify", label: "Уникализация", icon: "layers" },
   { href: "/topups", label: "Пополнения", icon: "wallet" },
 ];
@@ -86,6 +88,7 @@ const AREA_OF: [string, string[]][] = [
   ["/api/check", ["/check"]],
   ["/api/home", ["/home"]],
   ["/api/tasks", ["/tasks"]],
+  ["/api/autopause", ["/autopause"]],
   ["/api/legacy", ["/library"]],
   ...WORK_AREAS.map((a): [string, string[]] => [a.href, [a.href]]),
 ];
@@ -114,5 +117,7 @@ const TOOL_AREAS: Record<string, string[]> = {
   get_antireject_options: ["/antireject"], antireject_change: ["/antireject"], check_rejects_now: ["/antireject"], get_antireject_history: ["/antireject"],
   get_deposits: ["/traffic-report"], refresh_now: ["/live-manager"],
   start_uniquify: ["/antireject", "/uniquify"], get_uniquify_jobs: ["/antireject", "/uniquify"],
+  get_autopause: ["/autopause"], set_autopause_rules: ["/autopause"], run_autopause: ["/autopause"],
+  answer_autopause_question: ["/autopause"], get_autopause_history: ["/autopause"],
 };
 export const juniorTool = (name: string, areas: string[]) => (TOOL_AREAS[name] ?? []).some((a) => areas.includes(a));
