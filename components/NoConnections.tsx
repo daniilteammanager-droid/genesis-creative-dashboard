@@ -2,7 +2,7 @@
 // что раздел рабочий, а не сломанный, и что нужно сделать, чтобы он ожил.
 export default function NoConnections({ title, what }: { title: string; what: string }) {
   return (
-    <main className="min-h-screen bg-background text-white p-4 md:p-8">
+    <main className="min-h-screen text-white p-4 md:p-8">
       <div className="max-w-3xl mx-auto">
         <h1 className="page-title mb-6">{title}</h1>
 

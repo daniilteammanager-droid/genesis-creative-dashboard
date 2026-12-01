@@ -170,16 +170,19 @@ export default function CreativeCards({
       {/* Поиск, вкладки и формат. Формат — по новому неймингу: носитель и подход
           читаются из кода крео, а не из папки в R2 (Decision 026). */}
       {data && !loading && (
-        <div className="mb-4 space-y-3">
+        <>
           <input
             type="text"
             placeholder="Поиск крео…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="field w-full"
+            className="field w-full mb-3"
           />
 
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Прилипает к верху стеклом (27.11.2026): плитки едут под ней, фильтры под рукой.
+              Прямо в корне, а не в обёртке с поиском: sticky держится только в пределах родителя.
+              На телефоне строка в три ряда — там не прилипает, иначе закрыла бы полэкрана. */}
+          <div className="glass md:sticky md:top-3 z-20 -mx-2 mb-4 p-2 rounded-2xl flex flex-wrap items-center gap-2">
             <div className="seg">
               {TABS.map((t) => (
                 <button key={t.id} onClick={() => { setTab(t.id); setLimit(PAGE); }} {...seg(tab === t.id)}>
@@ -222,7 +225,7 @@ export default function CreativeCards({
               </button>
             )}
           </div>
-        </div>
+        </>
       )}
 
       {data?.notice && (

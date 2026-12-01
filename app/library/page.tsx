@@ -349,7 +349,7 @@ export default function Home() {
 
   return (
     <main
-      className="min-h-screen bg-background text-white p-4 md:p-8"
+      className="min-h-screen text-white p-4 md:p-8"
       style={{ animation: contentVisible ? "dashboard-fade-in 0.45s ease forwards" : "none", opacity: contentVisible ? undefined : 0 }}
     >
       <div className="w-full">

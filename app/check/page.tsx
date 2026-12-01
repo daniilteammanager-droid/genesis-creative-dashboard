@@ -986,7 +986,7 @@ export default function CheckPage() {
   const [mode, setMode] = useState<"live" | "manual">("live");
 
   return (
-    <div className="min-h-screen bg-background text-white">
+    <div className="min-h-screen text-white">
       <div className="w-full p-4 md:p-8">
         <div className="flex items-center gap-4 mb-6 flex-wrap">
           <h1 className="page-title">Checks</h1>

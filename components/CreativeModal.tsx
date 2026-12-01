@@ -111,11 +111,11 @@ export default function CreativeModal({
 
   return (
     <div
-      className="fixed inset-0 bg-black/80 z-50 overflow-y-auto flex items-start md:items-center justify-center p-4 md:p-6"
+      className="fixed inset-0 bg-scrim z-50 overflow-y-auto flex items-start md:items-center justify-center p-4 md:p-6"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[1200px] bg-panel border border-line rounded-2xl md:rounded-3xl overflow-hidden my-4 md:my-0 md:h-[88vh] flex flex-col"
+        className="glass glass-strong [--glass-blur:28px] w-full max-w-[1200px] rounded-2xl md:rounded-3xl overflow-hidden my-4 md:my-0 md:h-[88vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 p-5 border-b border-line flex-shrink-0">

@@ -245,7 +245,7 @@ export default function TrafficReportPage() {
   const pick = (r: { since: string; until: string }) => setRange(r);
 
   return (
-    <main className="min-h-screen bg-background text-white p-4 md:p-8">
+    <main className="min-h-screen text-white p-4 md:p-8">
       <div className="w-full">
         <h1 className="page-title mb-2">Отчёт по трафику</h1>
         <p className="text-sm text-hint mb-6">Баер → страна → крео. Крео оцениваем по ROMI и этапу теста.</p>

@@ -61,7 +61,7 @@ export default function HomePage() {
   const team = me?.role === "main" || me?.role === "teamlead";
 
   return (
-    <main className="min-h-screen bg-background text-white p-4 md:p-8">
+    <main className="min-h-screen text-white p-4 md:p-8">
       <div className="w-full">
         <h1 className="page-title mb-6">
           {me?.name ? `Привет, ${me.name}` : "Главная"}

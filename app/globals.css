@@ -21,6 +21,19 @@
   --canvas-dot:        rgb(91 33 182 / 0.5);   /* точки сетки на холсте Задач */
   color-scheme: dark;             /* полосы прокрутки, select и чекбоксы — тёмные */
 
+  /* Стекло (27.11.2026, .glass ниже) и свечение фона под ним. */
+  --glass:             rgb(17 17 24 / 0.5);    /* прилипающая строка */
+  --glass-strong:      rgb(17 17 24 / 0.72);   /* панель, календарь, окно */
+  --glass-drop:        rgb(0 0 0 / 0.35);
+  --rim-hi:            rgb(255 255 255 / 0.26); /* кромка: свет слева сверху и отблеск справа снизу */
+  --rim-lo:            rgb(255 255 255 / 0.05);
+  --track:             rgb(255 255 255 / 0.04); /* дорожка переключателя */
+  --track-edge:        rgb(196 181 253 / 0.16);
+  --scrim:             rgb(5 4 10 / 0.45);     /* затемнение под окном */
+  --glow-1:            rgb(124 58 237 / 0.32);
+  --glow-2:            rgb(56 189 248 / 0.13);
+  --glow-3:            rgb(236 72 153 / 0.15);
+
   /* Графики (recharts): серии и подписи. Свои, а не палитра Tailwind: светлые оттенки
      линий на белом не видны, а оттенки фиолетового в воронке должны различаться. */
   --chart-violet:      #8b5cf6;
@@ -58,6 +71,11 @@
   --canvas-dot:        rgb(91 33 182 / 0.16);
   --color-white:       #17151f;
   color-scheme: light;
+
+  --glass: rgb(255 255 255 / 0.55); --glass-strong: rgb(255 255 255 / 0.74); --glass-drop: rgb(23 21 31 / 0.1);
+  --rim-hi: rgb(255 255 255 / 0.95); --rim-lo: rgb(76 29 149 / 0.16);
+  --track: rgb(76 29 149 / 0.06); --track-edge: rgb(76 29 149 / 0.14); --scrim: rgb(23 21 31 / 0.2);
+  --glow-1: rgb(124 58 237 / 0.2); --glow-2: rgb(56 189 248 / 0.16); --glow-3: rgb(236 72 153 / 0.11);
 
   --chart-violet: #7c3aed; --chart-violet-2: #a78bfa; --chart-violet-3: #c4b5fd; --chart-indigo: #6366f1;
   --chart-green: #16a34a; --chart-yellow: #ca8a04; --chart-sky: #0284c7; --chart-red: #dc2626;
@@ -112,6 +130,7 @@
   --color-line:             var(--line);
   --color-line-strong:      var(--line-strong);
   --color-hint:             var(--hint);
+  --color-scrim:            var(--scrim);
   --color-on-brand:         #ffffff;      /* текст на фиолетовом и цветной заливке — белый в обеих темах */
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
@@ -134,6 +153,21 @@
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar) transparent;
   }
+
+  /* Мягкое свечение под всем дашбордом: стеклу панели и строк есть что показать. Отдельный
+     неподвижный слой, а не background-attachment: fixed — тот перерисовывается на каждой прокрутке.
+     Видно в просветах между карточками, поэтому у страниц своего bg-background нет (его даёт body). */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(40rem 34rem at 4% 6%, var(--glow-1), transparent 70%),
+      radial-gradient(46rem 34rem at 98% 0%, var(--glow-2), transparent 70%),
+      radial-gradient(44rem 40rem at 40% 104%, var(--glow-3), transparent 70%);
+  }
 }
 
 /* ─── Общие элементы ─────────────────────────────────────────────────────────── */
@@ -144,6 +178,34 @@
     box-shadow: var(--card-shadow);
     border: 1px solid var(--line);
     border-radius: var(--radius-2xl);
+  }
+
+  /* Стекло (27.11.2026, макет согласован с Даниилом): заливка насквозь, размытие того, что
+     под ней, и светлая кромка. Только для того, что лежит поверх страницы, — боковая панель,
+     прилипающая строка, календарь, окна. Не на карточки, плитки и таблицы: их сотни, цифры
+     должны читаться. Только CSS: стекло glisse с изгибом краёв (SVG-фильтр) на тех же местах
+     давало 21 кадр/с на прокрутке против 119 без стекла, это — 119. `glass glass-strong` —
+     плотнее и сильнее размыто, для панели, календаря и окон. */
+  .glass {
+    position: relative;
+    background-color: var(--glass);
+    -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(1.6);
+    backdrop-filter: blur(var(--glass-blur, 12px)) saturate(1.6);
+    box-shadow: 0 10px 30px var(--glass-drop);
+  }
+  .glass-strong { --glass-blur: 24px; background-color: var(--glass-strong); }
+  /* Кромка — рамка из градиента (маска оставляет 1px по краю). */
+  .glass::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    padding: 1px;
+    border-radius: inherit;
+    pointer-events: none;
+    background: linear-gradient(135deg, var(--rim-hi), var(--rim-lo) 35%, var(--rim-lo) 65%, var(--rim-hi) 130%);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
   }
 
   /* Ряд карточек итогов (SummaryCard): столько колонок, сколько влезает, без сиротки во втором ряду на ПК. */
@@ -231,8 +293,8 @@
     max-width: 100%;
     overflow-x: auto;
     scrollbar-width: none;
-    background-color: var(--panel);
-    border: 1px solid var(--line);
+    background-color: var(--track);   /* насквозь: на стекле и над свечением — стеклянная дорожка */
+    border: 1px solid var(--track-edge);
     border-radius: var(--radius-xl);
   }
   .seg::-webkit-scrollbar { display: none; }
@@ -255,6 +317,7 @@
   .seg-btn[aria-pressed="true"], .seg-btn[aria-current="page"] {
     background-image: linear-gradient(to right, var(--color-violet-600), var(--color-violet-500));
     color: var(--color-on-brand);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28), 0 4px 14px color-mix(in srgb, var(--color-violet-600) 40%, transparent);
   }
 
   /* Чип — фильтр с несколькими выбранными (гео, графики, карточки). {...chip(on)}. */

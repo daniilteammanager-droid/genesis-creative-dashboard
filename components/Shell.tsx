@@ -82,9 +82,11 @@ export default function Shell({ profile, children }: { profile: Profile | null; 
   // На телефоне панель выезжает слева поверх страницы, а не встаёт блоком в начале
   // документа. В потоке она открывалась там, куда человек уже не смотрит: прокрутил
   // список, нажал кнопку — панель осталась выше экрана, и казалось, что её нет.
+  // Панель — стеклянная, висит с отступом над свечением фона (27.11.2026). Прокручивается
+  // список разделов, а не панель: иначе кромка стекла уезжала бы вместе с ним.
   const asidePlace =
-    "fixed inset-y-0 left-0 z-50 w-[264px] overflow-y-auto " +
-    "md:sticky md:top-0 md:bottom-auto md:z-auto md:w-[212px] md:h-screen md:overflow-visible";
+    "fixed inset-y-2.5 left-2.5 z-50 w-[264px] rounded-[22px] " +
+    "md:sticky md:top-2.5 md:left-auto md:bottom-auto md:z-auto md:w-[212px] md:h-[calc(100vh-1.25rem)] md:m-2.5 md:mr-0";
   const railShown  = open === false ? "hidden md:flex" : "hidden";
   const fabShown   = open === true  ? "hidden"         : "md:hidden";
 
@@ -94,20 +96,19 @@ export default function Shell({ profile, children }: { profile: Profile | null; 
     "hover:text-violet-300 hover:bg-violet-900/20 transition text-base leading-none";
 
   return (
-    <div className="flex min-h-screen bg-background">
+    <div className="flex min-h-screen">
       {/* Подложка под выехавшей панелью — только на телефоне. Закрывает по тапу
           мимо: искать крестик ради этого не должно быть нужно. */}
       {open === true && (
         <div
           onClick={() => setOpen(false)}
-          className="md:hidden fixed inset-0 z-40 bg-black/60"
+          className="md:hidden fixed inset-0 z-40 bg-scrim"
           aria-hidden
         />
       )}
 
       <aside
-        className={`${asideShown} ${asidePlace} flex-shrink-0 bg-panel flex-col
-                    border-r border-line`}
+        className={`${asideShown} ${asidePlace} glass glass-strong flex-shrink-0 flex-col`}
       >
         <div className="flex items-center justify-between px-4 py-3 md:py-5">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -117,7 +118,7 @@ export default function Shell({ profile, children }: { profile: Profile | null; 
           <button onClick={toggle} className={iconBtn} aria-label="Свернуть панель">✕</button>
         </div>
 
-        <nav className="px-2.5 pb-2 md:pb-0 space-y-0.5 flex-1 md:overflow-y-auto">
+        <nav className="px-2.5 pb-2 md:pb-0 space-y-0.5 flex-1 min-h-0 overflow-y-auto">
           {areasFor(profile).map((a) => {
             // По границе сегмента: иначе «/general-report» подсвечивался бы и на «/general-report-4».
             const active = pathname === a.href || pathname.startsWith(`${a.href}/`);
@@ -184,8 +185,8 @@ export default function Shell({ profile, children }: { profile: Profile | null; 
 
       {/* Столбец-огрызок вместо убранной панели — только на компе. */}
       <div
-        className={`${railShown} w-[52px] flex-shrink-0 flex-col items-center pt-4
-                    bg-panel border-r border-line sticky top-0 h-screen`}
+        className={`${railShown} glass glass-strong w-[52px] flex-shrink-0 flex-col items-center pt-4
+                    rounded-[22px] sticky top-2.5 m-2.5 mr-0 h-[calc(100vh-1.25rem)]`}
       >
         <button onClick={toggle} className={iconBtn} aria-label="Показать панель">☰</button>
       </div>
@@ -201,9 +202,8 @@ export default function Shell({ profile, children }: { profile: Profile | null; 
       <button
         onClick={toggle}
         aria-label="Показать панель"
-        className={`${fabShown} fixed bottom-4 left-4 z-40 h-11 w-11 rounded-full
-                    bg-gradient-to-r from-violet-600 to-violet-500 text-on-brand text-lg
-                    shadow-lg shadow-violet-900/40 active:scale-95 transition`}
+        className={`${fabShown} glass fixed bottom-4 left-4 z-40 h-12 w-12 rounded-full
+                    text-white text-lg active:scale-95 transition`}
       >
         ☰
       </button>

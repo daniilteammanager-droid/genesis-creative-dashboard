@@ -49,7 +49,7 @@ const Icon = () => (
 );
 
 const trigger = "inline-flex items-center gap-2 bg-panel border border-line hover:border-violet-600/60 rounded-xl px-3 py-2 text-sm text-white transition whitespace-nowrap";
-const panel = "z-[80] bg-card border border-violet-800/50 rounded-2xl shadow-2xl shadow-violet-950/60 p-3 " +
+const panel = "glass glass-strong z-[80] rounded-2xl p-3 " +
   "fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-auto";
 
 function Month({ y, m, cell, onPick, onHover, nav }: {
