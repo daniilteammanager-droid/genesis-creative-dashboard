@@ -219,7 +219,7 @@ const summaryOf = (r: RunReport): RunSummary => ({
 });
 
 // ─── Крон: раз в 15 минут (kind=autopause) ───────────────────────────────────────────────────────
-// Придержанное — каждый раз; прогоны — на :05 и :35, сразу после прогона склада с Torro (:00 и :30), и только у тех,
+// Придержанное — каждый раз; прогоны — на :08 и :38, после прогона склада с Torro (:00 и :30), и только у тех,
 // чья частота подошла. Последовательно: лимит Meta общий на всех.
 export async function tickAutopause(now = new Date(), budgetMs = 240_000): Promise<{ flushed: number; runs: { user: string; ok: boolean; paused: number; returned: number; asked: number; errors: number; problem: string | null }[] }> {
   const started = Date.now();

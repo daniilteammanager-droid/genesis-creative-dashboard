@@ -83,7 +83,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: e instanceof Error ? e.message : "Ошибка" }, { status: 500 });
     }
   }
-  // Автопауза — раз в 15 минут, в :05/:20/:35/:50: придержанные уведомления; прогоны — на :05 и :35, после склада с Torro.
+  // Автопауза — раз в 15 минут, в :08/:23/:38/:53: придержанные уведомления; прогоны — на :08 и :38, после склада с Torro.
   if (raw === "autopause") {
     try {
       return NextResponse.json({ kind: "autopause", ...(await tickAutopause()) });

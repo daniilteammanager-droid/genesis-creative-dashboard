@@ -46,13 +46,13 @@ const EVENT: Record<string, [keyof typeof TAG, string]> = {
 };
 const SKIP: Record<string, string> = { tgr: "TGR — пропускаем", exception: "в исключениях", grace: "первые часы после запуска", nodata: "нет цифр" };
 
-// Следующий прогон: не раньше «последний + частота», на :05 или :35.
+// Следующий прогон: не раньше «последний + частота», на :08 или :38 (крон VPS).
 function nextRun(s: Settings): string | null {
   if (!s.enabled) return null;
   const from = Math.max(Date.now(), s.last_run_at ? Date.parse(s.last_run_at) + (s.freq_min - 10) * 60_000 : 0);
   const d = new Date(from);
   const m = d.getUTCMinutes();
-  d.setUTCMinutes(m <= 5 ? 5 : m <= 35 ? 35 : 65, 0, 0);
+  d.setUTCMinutes(m <= 8 ? 8 : m <= 38 ? 38 : 68, 0, 0);
   return time(d.toISOString());
 }
 
