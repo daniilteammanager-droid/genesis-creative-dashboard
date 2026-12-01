@@ -4,7 +4,8 @@ import { confirm, options, preview, scanTokens, type Kind } from "@/lib/antireje
 import { checkRejectedAds } from "@/lib/alerts/rejected";
 import { myCreatives } from "@/lib/autoupload/options";
 import { TYPES } from "@/lib/uniq/bot";
-import { startUniq } from "@/lib/uniq/start";
+import { JOB_MIN, queuePlaces, startUniq } from "@/lib/uniq/start";
+import { getFileBaseName } from "@/lib/creatives/naming";
 import { downloadUrl } from "@/lib/uniq/source";
 import { mskDay, mskTime } from "@/lib/day";
 import { ToolError, type ToolDef } from "./protocol";
@@ -138,7 +139,7 @@ const TYPE_PROP = (what: string) => ({ type: "string", enum: Object.keys(TYPES),
 const startUniquify: Tool = {
   name: "start_uniquify",
   title: "Уникализация: запустить",
-  description: "Уникализировать видео — как на страницах «Антиотклон» и «Уникализация»: воркер монтирует вставку и кадры (10–15 минут на видео, очередь одна на команду). С ad_id — исходник v1 этого отклонённого объявления, и готовое видео само заменит видео в объявлении Meta. С videos — видео своей Медиатеки (до 30), готовое — файлом, в объявления не ставится. Перед вызовом скажи человеку, что и с какими настройками уйдёт в монтаж, и дождись «да».",
+  description: "Уникализировать видео — как на страницах «Антиотклон» и «Уникализация»: воркер монтирует вставку и кадры (10–15 минут на видео, очередь одна на команду). С ad_id — исходник v1 этого отклонённого объявления, и готовое видео само заменит видео в объявлении Meta. С videos — видео своей Медиатеки (до 30), готовое — файлом, в объявления не ставится. С save_to_library и version (v70) готовое видео само ляжет в Медиатеку под кодом исходника с этой версией: vid-balance-t11-v1-b1-es-es → vid-balance-t11-v70-b1-es-es, лицо — как у исходника; код в get_uniquify_jobs (library_code), заливать его можно сразу автозаливом. Занятый код не перезаписывается — отказ со свободной версией. Перед вызовом скажи человеку, что и с какими настройками уйдёт в монтаж (и под каким кодом в Медиатеку), и дождись «да».",
   inputSchema: {
     type: "object",
     properties: {
@@ -146,6 +147,8 @@ const startUniquify: Tool = {
       videos: { type: "array", items: { type: "string" }, description: "Коды или ключи видео своей Медиатеки (get_autoupload_options → creatives), до 30. Вместо ad_id." },
       tail: TYPE_PROP("Вставка"),
       frame: TYPE_PROP("Кадры"),
+      save_to_library: { type: "boolean", description: "Готовое видео — в Медиатеку под кодом исходника с версией version. Без него — только файл на скачивание." },
+      version: { type: "string", description: "Версия результата для save_to_library: v и число, например v70. Заменяет vN в коде исходника." },
     },
     required: ["tail", "frame"],
     additionalProperties: false,
@@ -155,6 +158,9 @@ const startUniquify: Tool = {
     const adId = str(a.ad_id);
     const want = Array.isArray(a.videos) ? a.videos.map((x) => String(x).trim()).filter(Boolean) : [];
     if (!adId === !want.length) throw new ToolError("Нужно одно из двух: ad_id или videos");
+    const version = str(a.version);
+    if (a.save_to_library === true && !version) throw new ToolError("С save_to_library нужна version, например v70");
+    if (version && a.save_to_library !== true) throw new ToolError("version — только вместе с save_to_library: true");
     let keys: string[] | undefined;
     if (want.length) {
       const videos = (await myCreatives(me)).filter((c) => c.kind === "video");
@@ -166,8 +172,8 @@ const startUniquify: Tool = {
       });
       if (missing.length) throw new ToolError(`Нет среди видео твоей Медиатеки: ${missing.join(", ")}`);
     }
-    const ids = await tool(startUniq(me, { adId: adId || undefined, keys, tail: str(a.tail), frame: str(a.frame) }));
-    return { job_ids: ids, note: "В очереди на монтаж. Ход и ссылки на готовые видео — get_uniquify_jobs." };
+    const ids = await tool(startUniq(me, { adId: adId || undefined, keys, tail: str(a.tail), frame: str(a.frame), version: version || undefined }));
+    return { job_ids: ids, note: `В очереди на монтаж${version ? ", готовое ляжет в Медиатеку" : ""}. Место в очереди, ход и ссылки на готовые видео — get_uniquify_jobs.` };
   },
 };
 
@@ -179,19 +185,22 @@ const STATUS: Record<string, string> = {
 const getUniqJobs: Tool = {
   name: "get_uniquify_jobs",
   title: "Уникализация: задания",
-  description: "Последние задания уникализации, как список на странице: видео, объявление (если было), вставка и кадры, статус, этап, ошибка, ссылка на готовое видео. Баер видит свои, владелец и тимлид — все.",
+  description: `Последние задания уникализации, как список на странице: видео, объявление (если было), вставка и кадры, статус, этап, ошибка, ссылка на готовое видео. У ждущего — место в общей очереди (queue_place, считая то, что монтируется сейчас) и примерное ожидание (wait_min, ~${JOB_MIN} минут на задание: воркер один на команду). library_code — код в Медиатеке (save_to_library): у готового in_library: true — файл уже там. Баер видит свои, владелец и тимлид — все.`,
   inputSchema: { type: "object", properties: { limit: { type: "integer", description: "Сколько заданий, 1–50. По умолчанию 20." } }, additionalProperties: false },
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false, title: "Уникализация: задания" },
   async run({ me }, a) {
     const limit = Math.min(50, Math.max(1, Number.isInteger(a.limit) ? (a.limit as number) : 20));
-    let q = warehouse().from("video_variant_jobs").select("id, ad_id, source_name, tail_type, frame_type, status, stage, error, result_key, created_at")
+    let q = warehouse().from("video_variant_jobs").select("id, ad_id, source_name, tail_type, frame_type, status, stage, error, result_key, library_key, created_at")
       .order("created_at", { ascending: false }).limit(limit);
     if (me.role === "buyer") q = q.eq("owner_id", me.id);
-    const { data } = await q;
+    const [{ data }, places] = await Promise.all([q, queuePlaces()]);
     return {
       jobs: await Promise.all((data ?? []).map(async (j) => ({
         job_id: j.id, video: j.source_name, ad_id: j.ad_id ?? undefined, tail: TYPES[j.tail_type as string] ?? j.tail_type, frame: TYPES[j.frame_type as string] ?? j.frame_type,
-        status: STATUS[j.status as string] ?? j.status, stage: j.stage ?? undefined, error: j.error ?? undefined, created: at(j.created_at as string),
+        status: STATUS[j.status as string] ?? j.status,
+        queue_place: places.get(j.id as string), wait_min: places.has(j.id as string) ? places.get(j.id as string)! * JOB_MIN : undefined,
+        stage: j.stage ?? undefined, error: j.error ?? undefined, created: at(j.created_at as string),
+        library_code: j.library_key ? getFileBaseName(j.library_key as string) : undefined, in_library: j.library_key && j.status === "done" ? true : undefined,
         download: j.result_key && ["done", "failed"].includes(j.status as string) ? await downloadUrl(j.result_key as string, j.source_name as string) : undefined,
       }))),
     };

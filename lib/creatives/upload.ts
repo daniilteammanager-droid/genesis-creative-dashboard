@@ -22,7 +22,7 @@ export const ALLOWED_EXT = /\.(mov|mp4|jpg|jpeg|png|webp)$/i;
 
 // New uploads are auto-foldered by the leading letters of the filename
 // ("videom17clst-es" -> "videom/", "qa-3" -> "qa/"); existing bucket layout is untouched.
-function extractFolder(filename: string): string {
+export function extractFolder(filename: string): string {
   return /^[a-zA-Z]+/.exec(filename)?.[0] ?? "misc";
 }
 

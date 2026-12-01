@@ -1,4 +1,4 @@
-import { S3Client, ListObjectsV2Command, PutObjectCommand, HeadObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, ListObjectsV2Command, PutObjectCommand, HeadObjectCommand, GetObjectCommand, CopyObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { getFileBaseName, normalize } from "@/lib/creatives/naming";
 import { shootKey } from "@/lib/creatives/code";
@@ -39,7 +39,7 @@ export function originalOf(key: string, keys: string[]): string {
   return keys.find((k) => k.startsWith("originals/") && stem(k.slice("originals/".length)) === stem(key)) ?? key;
 }
 
-export async function findSource(adName: string): Promise<string | null> {
+async function listKeys(): Promise<string[]> {
   const keys: string[] = [];
   let token: string | undefined;
   do {
@@ -47,7 +47,31 @@ export async function findSource(adName: string): Promise<string | null> {
     for (const o of r.Contents ?? []) if (o.Key) keys.push(o.Key);
     token = r.IsTruncated ? r.NextContinuationToken : undefined;
   } while (token);
-  return pickSource(adName, keys);
+  return keys;
+}
+
+export async function findSource(adName: string): Promise<string | null> {
+  return pickSource(adName, await listKeys());
+}
+
+// Коды крео, уже занятые файлами Медиатеки. Код ищется по всему бакету (Decision 036): второй файл с тем же кодом
+// в другой папке перепутал бы матчинг.
+export async function takenCodes(): Promise<Set<string>> {
+  return new Set((await listKeys()).filter((k) => !/^(thumbnails|variants|originals)\//.test(k)).map(getFileBaseName));
+}
+
+// Копия внутри R2, без скачивания. Метка genesis=uniq — воркеру сжатия: монтаж уже собран без пережатия крео,
+// пережимать и расшифровывать 10 минут видео не нужно (расшифровка — у v1 того же текста). Превью — кадр исходника.
+export async function copyToLibrary(resultKey: string, key: string, sourceName: string): Promise<void> {
+  const src = (k: string) => `${BUCKET()}/${k.split("/").map(encodeURIComponent).join("/")}`;
+  await s3.send(new CopyObjectCommand({
+    Bucket: BUCKET(), Key: key, CopySource: src(resultKey),
+    MetadataDirective: "REPLACE", ContentType: "video/mp4", Metadata: { genesis: "uniq" },
+  }));
+  const thumb = (name: string) => `thumbnails/${name.replace(/\.[^.]+$/, "")}.jpg`;
+  await s3.send(new CopyObjectCommand({
+    Bucket: BUCKET(), Key: thumb(key.split("/").pop()!), CopySource: src(thumb(sourceName)), ContentType: "image/jpeg", MetadataDirective: "REPLACE",
+  })).catch(() => undefined);   // у исходника нет превью — плитка покажет видео без него
 }
 
 // Результат кладёт воркер по подписанной ссылке: ключей R2 на VPS нет.

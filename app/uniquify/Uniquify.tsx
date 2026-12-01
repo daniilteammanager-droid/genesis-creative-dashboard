@@ -1,21 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { libraryName, versionOf } from "@/lib/uniq/name";
 
 // «Уникализация» (Decision 091) — вкладка как у Артёма: видео из своей Медиатеки с
 // фильтром по лицу и «только исходники v1», предпросмотр, вставка и кадры, задания из
 // дашборда и Telegram со ссылкой на готовое видео. Монтирует воркер на VPS (Decision 076).
 // Видео можно выбрать несколько — по заданию на каждое с одними настройками (31.10.2026).
+// «Сохранить в Медиатеку» с версией (v70) — готовое видео само ляжет туда под кодом исходника с этой версией (01.12.2026).
 
 const card = "card p-5";
 
 interface Video { key: string; code: string; url: string; thumb: string | null; face: string | null; version: string }
-interface Job { id: string; ad_id: string | null; source_name: string; tail_type: string; frame_type: string; status: string; stage: string | null; error: string | null; duration: number | null; created_at: string; url: string | null; link: string | null; queue: number | null }
+interface Job { id: string; ad_id: string | null; source_name: string; tail_type: string; frame_type: string; status: string; stage: string | null; error: string | null; duration: number | null; created_at: string; url: string | null; link: string | null; queue: number | null; wait: number | null; library_key: string | null }
 interface View { jobs: Job[]; types: Record<string, string>; videos: Video[] }
 
 const STATUS: Record<string, string> = { choosing: "Выбор в боте", queued: "В очереди", processing: "Монтаж", ready: "Смонтировано", replacing: "Замена в Meta", done: "Готово", failed: "Ошибка", cancelled: "Отменено" };
-// Одно задание — 10–15 минут, воркер монтирует по одному: место в очереди → примерное ожидание.
-const JOB_MIN = 12;
 const when = (iso: string) => new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Moscow" });
 
 export default function Uniquify() {
@@ -28,6 +28,8 @@ export default function Uniquify() {
   const [tail, setTail] = useState("nature");
   const [frame, setFrame] = useState("nature");
   const [note, setNote] = useState<string | null>(null);
+  const [toLib, setToLib] = useState(false);
+  const [version, setVersion] = useState("");
   const load = useCallback(() => fetch("/api/antireject").then((r) => r.json()).then((d) => d.jobs && setV(d)).catch(() => undefined), []);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
@@ -42,7 +44,7 @@ export default function Uniquify() {
 
   async function start(body: Record<string, unknown>) {
     setNote(null);
-    const r = await fetch("/api/antireject", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "start", tail, frame, ...body }) });
+    const r = await fetch("/api/antireject", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "start", tail, frame, ...(toLib && body.keys ? { version } : {}), ...body }) });
     const d = await r.json().catch(() => ({}));
     const n = Array.isArray(d.ids) ? d.ids.length : 1;
     setNote(d.error ?? `${n > 1 ? `В очереди ${n} видео` : "В очереди"} — одно монтируется 10–15 минут, по одному. Место в очереди, ход и ссылка — ниже`);
@@ -112,8 +114,23 @@ export default function Uniquify() {
             {pick("После 30 секунд чёрного экрана", tail, setTail)}
             {pick("Кадры перед и после крео", frame, setFrame)}
           </div>
+          <label className="flex items-center gap-2 text-sm text-zinc-300 mb-2">
+            <input type="checkbox" checked={toLib} onChange={(e) => setToLib(e.target.checked)} className="accent-violet-500" />Сохранить в Медиатеку
+          </label>
+          {toLib && (
+            <div className="mb-3">
+              <label className="flex flex-col gap-1 text-xs text-hint">Версия результата
+                <input value={version} onChange={(e) => setVersion(e.target.value.trim())} placeholder="v70" className="field w-32" />
+              </label>
+              <p className="text-[11px] text-hint mt-1">
+                {sel && versionOf(version) && libraryName(sel.code, versionOf(version)!)
+                  ? <>{sel.code} → <span className="text-zinc-200">{libraryName(sel.code, versionOf(version)!)!.replace(/\.mp4$/, "")}</span>{picked.length > 1 ? ` и ещё ${picked.length - 1}` : ""}</>
+                  : "Код исходника с этой версией: vid-balance-t11-v1-b1-es-es → vid-balance-t11-v70-b1-es-es. Лицо — как у исходника."}
+              </p>
+            </div>
+          )}
           <p className="text-[11px] text-hint mb-3 leading-relaxed">Крайние вставки — по 1/30 секунды перед и после крео. Основное видео сохраняется без пережатия, сжимаются только добавленные материалы. Скорость исходника меняется на 3–5%. Вставка — 5–10 минут; с дисклеймером весь ролик заканчивается около 10-й минуты. Дисклеймер: 10 голосов × 10 оформлений, сочетания меняются сами.</p>
-          <button type="button" disabled={!picked.length} onClick={() => start({ keys: picked })} className="btn btn-primary">
+          <button type="button" disabled={!picked.length || (toLib && !versionOf(version))} onClick={() => start({ keys: picked })} className="btn btn-primary">
             {picked.length > 1 ? `Обработать ${picked.length} видео` : "Обработать видео"}
           </button>
           {note && <p className="text-sm text-violet-200 mt-2">{note}</p>}
@@ -132,8 +149,9 @@ export default function Uniquify() {
                   <p className="text-sm text-zinc-200 truncate">{j.source_name} <span className="text-hint">· {v.types[j.tail_type]} · кадры: {v.types[j.frame_type]}{j.ad_id ? " · с заменой в объявлении" : ""}</span></p>
                   <p className="text-[11px] text-hint">
                     {when(j.created_at)}{j.duration ? ` · ${Math.round(Number(j.duration))} с` : ""}
-                    {j.status === "queued" && j.queue ? ` · ${j.queue}-е в очереди, ≈ ${j.queue * JOB_MIN} мин` : j.stage ? ` · ${j.stage}` : ""}
+                    {j.status === "queued" && j.queue ? ` · ${j.queue}-е в очереди, ≈ ${j.wait} мин` : j.stage ? ` · ${j.stage}` : ""}
                   </p>
+                  {j.library_key && <p className="text-[11px] text-violet-200">{j.status === "done" ? "В Медиатеке" : "Ляжет в Медиатеку"}: {j.library_key.split("/").pop()!.replace(/\.mp4$/, "")}</p>}
                   {j.error && <p className="text-[11px] text-red-300 mt-0.5">{j.error}</p>}
                 </div>
                 <span className="text-[11px] px-2 py-1 rounded-full border border-line text-zinc-300 shrink-0">{STATUS[j.status] ?? j.status}</span>

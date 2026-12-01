@@ -52,8 +52,21 @@ export async function context(place: Place, adId: string): Promise<Ctx | string>
   return { place, adId, accountId: ad.account_id as string, ownerId };
 }
 
-// Ключ владельца, которым это объявление видно и можно менять.
+// Забаненный или закрытый кабинет Meta править не даёт («Ad account status is ineligible»): отвечаем сразу, в Meta не ходим.
+// Статус — из склада, пропавший кабинет (MISSING) — по последнему известному (Decision 089).
+export async function cabinetBlock(accountId: string): Promise<string | null> {
+  const { data } = await warehouse().from("wh_cabinet_states").select("status, last_status").eq("account_id", accountId).maybeSingle();
+  const st = data?.status === "MISSING" ? data.last_status : data?.status;
+  if (st === "DISABLED") return "Кабинет забанен — Meta не даёт менять в нём объявления. Ничего не меняли.";
+  if (st === "CLOSED" || st === "PENDING_CLOSURE") return "Кабинет закрыт — Meta не даёт менять в нём объявления. Ничего не меняли.";
+  return null;
+}
+
+// Ключ владельца, которым это объявление видно и можно менять. Через него идут все правки антиотклона:
+// кнопки бота, страница и AI (web.ts), уникализация с заменой видео (lib/uniq).
 export async function writer(ctx: Ctx): Promise<{ token: string; detail: AdDetail } | string> {
+  const blocked = await cabinetBlock(ctx.accountId);
+  if (blocked) return blocked;
   const keys = (await metaTokensOf(ctx.ownerId)).filter((k) => k.canWrite);
   if (keys.length === 0) {
     const c = await getConnection(ctx.ownerId).catch(() => null);

@@ -4,7 +4,7 @@ import { warehouse } from "@/lib/warehouse/read";
 import { myCreatives } from "@/lib/autoupload/options";
 import { downloadUrl, publicUrl } from "@/lib/uniq/source";
 import { TYPES } from "@/lib/uniq/bot";
-import { startUniq, UniqError } from "@/lib/uniq/start";
+import { JOB_MIN, queuePlaces, startUniq, UniqError } from "@/lib/uniq/start";
 import { confirm, options, preview, scanTokens, type Kind } from "@/lib/antireject/web";
 import { checkRejectedAds } from "@/lib/alerts/rejected";
 import { myLandings } from "@/lib/autoupload/options";
@@ -13,7 +13,7 @@ import { myLandings } from "@/lib/autoupload/options";
 // уникализация по объявлению или из библиотеки, задания с готовыми видео.
 // Баер видит своё, владелец и тимлид — всё. Замена ссылки, ФП и Multi-advertiser — и в
 // боте, и здесь (Decision 091), история событий, лендинги Torro, «Проверить сейчас».
-//   GET · POST { op: "start", adId? | key | keys[] (до 30, по заданию на каждое), tail, frame }
+//   GET · POST { op: "start", adId? | key | keys[] (до 30, по заданию на каждое), tail, frame, version? (v70 — готовое в Медиатеку) }
 //        · { op: "options", adId, kind } · { op: "preview", adId, kind, value } · { op: "confirm", nonce } · { op: "scan" }
 
 export const maxDuration = 300;
@@ -32,18 +32,17 @@ export async function GET() {
   let rq = db().from("wh_rejected_ads").select("ad_id, account_id, ad_name, campaign_name, status, reason, first_seen_at, owner_user_id")
     .not("ad_id", "like", "\\_\\_%").order("first_seen_at", { ascending: false }).limit(200);
   if (mine) rq = rq.or(`account_id.in.(${mine.join(",") || "0"}),owner_user_id.eq.${me.id}`);
-  let jq = db().from("video_variant_jobs").select("id, ad_id, source_name, tail_type, frame_type, status, stage, error, result_key, duration, created_at")
+  let jq = db().from("video_variant_jobs").select("id, ad_id, source_name, tail_type, frame_type, status, stage, error, result_key, library_key, duration, created_at")
     .order("created_at", { ascending: false }).limit(30);
   if (!all) jq = jq.eq("owner_id", me.id);
   let eq = db().from("antireject_events").select("id, created_at, kind, ad_id, ad_name, campaign_name, actor, text, ok, status")
     .order("created_at", { ascending: false }).limit(50);
   if (mine) eq = eq.or(`account_id.in.(${mine.join(",") || "0"}),owner_user_id.eq.${me.id}`);
-  const [{ data: rejected }, { data: jobs }, videos, { data: events }, landings, { data: lastRun }, { data: queue }, { count: busy }] = await Promise.all([
+  const [{ data: rejected }, { data: jobs }, videos, { data: events }, landings, { data: lastRun }, places] = await Promise.all([
     rq, jq, myCreatives(me).then((c) => c.filter((x) => x.kind === "video").map((x) => ({ ...x, url: publicUrl(x.key) }))), eq,
     myLandings(me).catch(() => []),
     db().from("wh_ingest_runs").select("finished_at").eq("kind", "today").not("finished_at", "is", null).order("finished_at", { ascending: false }).limit(1),
-    db().from("video_variant_jobs").select("id").eq("status", "queued").order("created_at").limit(200),
-    db().from("video_variant_jobs").select("id", { count: "exact", head: true }).eq("status", "processing"),
+    queuePlaces(),
   ]);
   return NextResponse.json({
     rejected: rejected ?? [], types: TYPES, videos, events: events ?? [],
@@ -52,8 +51,7 @@ export async function GET() {
       ...j,
       url: j.result_key && ["done", "failed"].includes(j.status as string) ? await downloadUrl(j.result_key as string, j.source_name as string) : null,
       link: j.result_key && ["done", "failed"].includes(j.status as string) ? publicUrl(j.result_key as string) : null,   // «Копировать ссылку» — постоянная
-      // Очередь общая на всю команду, воркер один: место считается с тем, что сейчас монтируется.
-      queue: j.status === "queued" ? (queue ?? []).findIndex((q) => q.id === j.id) + 1 + (busy ?? 0) : null,
+      queue: places.get(j.id as string) ?? null, wait: places.has(j.id as string) ? places.get(j.id as string)! * JOB_MIN : null,
     }))),
   });
 }
@@ -61,7 +59,7 @@ export async function GET() {
 export async function POST(req: Request) {
   const me = await getSeat();
   if (!me || me.status !== "active") return NextResponse.json({ error: "Нужно войти" }, { status: 401 });
-  const b = (await req.json().catch(() => ({}))) as { op?: string; adId?: string; key?: string; tail?: string; frame?: string; kind?: string; value?: string; nonce?: string; retry?: string; id?: string; keys?: string[] };
+  const b = (await req.json().catch(() => ({}))) as { op?: string; adId?: string; key?: string; tail?: string; frame?: string; kind?: string; value?: string; nonce?: string; retry?: string; id?: string; keys?: string[]; version?: string };
   const KINDS = ["link", "page", "multi"];
   try {
     if (b.op === "options" && b.adId && KINDS.includes(b.kind ?? "")) return NextResponse.json(await options(me, b.adId, b.kind as Kind));
