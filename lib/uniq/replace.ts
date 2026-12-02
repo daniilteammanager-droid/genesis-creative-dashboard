@@ -5,7 +5,8 @@ import { applyChange, uploadVideo } from "@/lib/antireject/meta";
 import { copyToLibrary, publicUrl, takenCodes } from "./source";
 import { logEvent } from "@/lib/antireject/events";
 import { getFileBaseName } from "@/lib/creatives/naming";
-import { isFace, setFace } from "@/lib/creatives/faces";
+import { isFace } from "@/lib/creatives/faces";
+import { recordUpload } from "@/lib/creatives/upload";
 
 // Готовое видео — в кабинет и в объявление (Decision 076). Ключ — Meta владельца
 // кабинета с ads_management, как у остальных кнопок антиотклона. Креатив
@@ -66,11 +67,8 @@ async function saveToLibrary(j: Record<string, unknown>): Promise<string | null>
     if ((await takenCodes()).has(code)) return `${code} уже есть в Медиатеке — не перезаписал. Видео — по ссылке «Скачать».`;
     await copyToLibrary(j.result_key as string, key, j.source_name as string);
     const by = (j.actor_id ?? j.owner_id) as string, folder = key.split("/")[0];
-    if (isFace(j.library_face)) await setFace(key, j.library_face, by);
-    const { error } = await db().from("creative_uploads").upsert(
-      { creative_code: code, object_key: key, user_id: by, buyer_code: /^b\d+$/i.test(folder) ? folder : null, uploaded_at: new Date().toISOString() },
-      { onConflict: "creative_code" });
-    if (error) console.error("Не записан владелец уникализации:", error.message);
+    // Отметка о загрузке и лицо — тем же recordUpload, что у загрузки и импорта по ссылке (lib/creatives/upload.ts).
+    await recordUpload({ userId: by, buyerCode: /^b\d+$/i.test(folder) ? folder : null }, key, isFace(j.library_face) ? j.library_face : null, db());
     return null;
   } catch (e) {
     return `В Медиатеку не сохранилось: ${e instanceof Error ? e.message : String(e)}`.slice(0, 600);

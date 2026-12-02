@@ -2,7 +2,7 @@ import { warehouse } from "@/lib/warehouse/read";
 import { selfOf, type Profile } from "@/lib/auth/types";
 import { myCreatives } from "@/lib/autoupload/options";
 import { cabinetBlock } from "@/lib/antireject/bot";
-import { extractFolder } from "@/lib/creatives/upload";
+import { folderFor } from "@/lib/creatives/upload";
 import { facesOf } from "@/lib/creatives/faces";
 import { getFileBaseName } from "@/lib/creatives/naming";
 import { findSource, originalKey, takenCodes } from "./source";
@@ -74,7 +74,7 @@ export async function startUniq(me: Profile, b: { adId?: string; key?: string; k
     if (bad.length) throw new UniqError(`В коде нет версии vN — не понять, что заменить на ${version}: ${bad.join(", ")}`);
     for (const r of rows) {
       const name = libraryName(r.source_name, version)!;
-      r.library_key = `${me.buyer_code ?? extractFolder(name)}/${name}`;
+      r.library_key = `${folderFor(me.buyer_code, name)}/${name}`;
       r.library_face = faces.get(r.source_name) ?? null;
     }
   }

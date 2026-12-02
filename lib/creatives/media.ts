@@ -9,6 +9,8 @@ export type MediaFile = {
   size?: number; // байты, из R2 ListObjectsV2
   posterUrl?: string; // thumbnail из папки thumbnails/, только для видео
   own?: boolean; // можно ли трогать: у баера — своя папка, у владельца и тимлида — всё (Decision 077)
+  face?: string | null; // лицо (Decision 086) и папка во вкладке лица — только в списке Медиатеки (?for=library)
+  folder?: string;
 };
 
 export function isVideo(url: string) {

@@ -47,6 +47,12 @@ assert.equal(geoOf("balance5-off-es-tg"), "off", "не гео — решает �
 // Подход старого кода — папка в R2.
 assert.equal(approachOf("videom17clstr-es", "videom/videom17clstr-es.mov"), "videom");
 assert.equal(approachOf("videom17clstr-es"), "unknown", "без файла подход неизвестен");
+// Без гео на конце — подход всё равно из второго сегмента (Артём 28.11.2026: t44–t51 падали в «Без подхода»).
+assert.equal(approachOf("vid-edit-t44-v1-b1-es"), "edit");
+assert.equal(approachOf("vid-edit-t44-v1-b1-es", "b1/vid-edit-t44-v1-b1-es.mp4"), "edit", "не папка b1");
+assert.equal(approachOf("vid-balance-t30-v9"), "balance");
+assert.equal(approachOf("balance5-off-es-tg", "balance/balance5-off-es-tg.mp4"), "balance", "старое имя — по папке, как было");
+assert.equal(approachOf("edit1-es", "b1/edit1-es.mp4"), "unknown", "папка баера — не подход");
 
 // Почти-новые имена не должны случайно пройти как новые.
 for (const almost of ["vid-storytell-t31-v1-es-ar", "vid-storytell-31-1-2-es-ar", "vid-storytell-t31-v1-b2-es"]) {

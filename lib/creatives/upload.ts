@@ -4,7 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { selfOf, type Profile } from "@/lib/auth/types";
 import { buyerOf } from "@/lib/creatives/code";
 import { getFileBaseName } from "@/lib/creatives/naming";
-import { isFace, setFace } from "@/lib/creatives/faces";
+import { isFace, setFace, type Face } from "@/lib/creatives/faces";
 
 // Ссылка на загрузку крео в R2 (presigned PUT): файл идёт прямо в R2, мимо Vercel. Сжатие, превью и расшифровку делает
 // отдельный воркер. Общая для Медиатеки (/api/media/upload-url) и AI-доступа (get_media_upload_url, lib/mcp/autoupload.ts).
@@ -22,26 +22,29 @@ export const ALLOWED_EXT = /\.(mov|mp4|jpg|jpeg|png|webp)$/i;
 
 // New uploads are auto-foldered by the leading letters of the filename
 // ("videom17clst-es" -> "videom/", "qa-3" -> "qa/"); existing bucket layout is untouched.
-export function extractFolder(filename: string): string {
+function extractFolder(filename: string): string {
   return /^[a-zA-Z]+/.exec(filename)?.[0] ?? "misc";
 }
 
+// Папка нового файла: баера — его код bN (Decision 034, 077), у владельца и тимлида кода нет — первые буквы имени.
+// Общая с уникализацией, которая кладёт результат в Медиатеку без сессии (lib/uniq).
+export const folderFor = (buyerCode: string | null | undefined, filename: string) => buyerCode ?? extractFolder(filename);
+
 export class UploadError extends Error {}
 
-// db — клиент, которым пишется creative_uploads: в браузерном роуте — сессия человека (политика пускает только свой
-// id), в AI-доступе — сервисный ключ (сессии там нет, проверка — тот же selfOf).
-export async function issueUpload(me: Profile, filename: string | undefined, contentType: string | undefined, face: string | undefined, db: SupabaseClient) {
+// Ключ R2 и предупреждение для нового файла Медиатеки — общие для ссылки на загрузку и импорта по ссылке (import.ts).
+export function uploadKey(me: Profile, filename: string | undefined, face: string | undefined) {
   // Лицо крео (Decision 086) — обязательно: по нему вкладки Роман / Рики в автозаливе.
   if (!isFace(face)) throw new UploadError("Выбери лицо — Роман или Рики");
   if (!filename || !ALLOWED_EXT.test(filename)) throw new UploadError("Недопустимое имя файла — разрешены mp4, mov, jpg, jpeg, png, webp");
   const name = filename.trim();
+  if (name.includes("/")) throw new UploadError("Имя файла — без «/»");
   // Папка берётся из сессии, а не из имени файла: кто нажал кнопку, тот и
   // владелец (Decision 034). У владельца и тимлида кода нет — им остаётся
   // прежняя раскладка по первым буквам имени, ничего не переезжает.
   // Подход при этом читается из самого кода крео, а не из папки (Decision 026),
   // так что смена папки ни на что в интерфейсе не влияет.
-  const folder = me.buyer_code ?? extractFolder(name);
-  const key = `${folder}/${name}`;
+  const key = `${folderFor(me.buyer_code, name)}/${name}`;
   const creativeCode = getFileBaseName(key);
 
   // Мягкая сверка: bN в имени против того, кто грузит. Не запрет — человек
@@ -52,6 +55,25 @@ export async function issueUpload(me: Profile, filename: string | undefined, con
     me.buyer_code && codeBuyer && codeBuyer !== me.buyer_code
       ? `Ты ${me.buyer_code}, а в коде ${codeBuyer}. Файл загрузится, но имя разойдётся с картотекой`
       : undefined;
+  return { key, creativeCode, warning, face };
+}
+
+// Кто загрузил и лицо. userId — кто нажал (selfOf: у джуна — он сам), buyerCode — чья папка (у джуна — баера, getSeat).
+// db — клиент, которым пишется creative_uploads: в браузерном роуте — сессия человека (политика пускает только свой id),
+// в AI-доступе и кроне — сервисный ключ. face пустой — лицо не ставится (у старых исходников уникализации его нет).
+export const uploader = (me: Profile) => ({ userId: selfOf(me).id, buyerCode: me.buyer_code });
+export async function recordUpload(who: { userId: string; buyerCode: string | null }, key: string, face: Face | null, db: SupabaseClient) {
+  const { error: recordError } = await db.from("creative_uploads").upsert(
+    { creative_code: getFileBaseName(key), object_key: key, user_id: who.userId, buyer_code: who.buyerCode, uploaded_at: new Date().toISOString() },
+    { onConflict: "creative_code" }
+  );
+  // Не роняем загрузку из-за неудачной записи: файл важнее отметки о нём.
+  if (recordError) console.error("Не записан владелец загрузки:", recordError.message);
+  if (face) await setFace(key, face, who.userId).catch((e) => console.error("Не записано лицо:", e instanceof Error ? e.message : e));
+}
+
+export async function issueUpload(me: Profile, filename: string | undefined, contentType: string | undefined, face: string | undefined, db: SupabaseClient) {
+  const { key, warning, face: f } = uploadKey(me, filename, face);
 
   let exists = true;
   try {
@@ -70,13 +92,6 @@ export async function issueUpload(me: Profile, filename: string | undefined, con
   // браузер грузит файл напрямую в R2 и о результате нам не сообщает. Цена —
   // строка на файл, который передумали грузить. Она ничего не ломает: как
   // признак существования файла эта таблица не используется.
-  const { error: recordError } = await db.from("creative_uploads").upsert(
-    // Папка и код — баера (у джуна место из getSeat), user_id — кто нажал: политика пускает только свой id.
-    { creative_code: creativeCode, object_key: key, user_id: selfOf(me).id, buyer_code: me.buyer_code, uploaded_at: new Date().toISOString() },
-    { onConflict: "creative_code" }
-  );
-  // Не роняем загрузку из-за неудачной записи: файл важнее отметки о нём.
-  if (recordError) console.error("Не записан владелец загрузки:", recordError.message);
-  await setFace(key, face, selfOf(me).id).catch((e) => console.error("Не записано лицо:", e instanceof Error ? e.message : e));
+  await recordUpload(uploader(me), key, f, db);
   return { uploadUrl, key, exists, warning, publicUrl: `${process.env.R2_PUBLIC_URL}/${key}` };
 }

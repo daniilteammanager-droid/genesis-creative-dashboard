@@ -14,12 +14,15 @@ export async function setFace(key: string, face: Face, userId: string): Promise<
   if (error) throw new Error(`media_faces: ${error.message}`);
 }
 
+// Пачками по 100 одновременно: 500 ключей одним запросом — адрес ~25 КБ и 9,6 с, по 100 — 0,2 с (01.12.2026).
+export const chunks = <T,>(xs: T[], n = 100) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
+
 export async function facesOf(keys: string[]): Promise<Map<string, Face>> {
   const out = new Map<string, Face>();
-  for (let i = 0; i < keys.length; i += 500) {
-    const { data } = await db().select("object_key, face").in("object_key", keys.slice(i, i + 500));
+  await Promise.all(chunks(keys).map(async (part) => {
+    const { data } = await db().select("object_key, face").in("object_key", part);
     for (const r of data ?? []) out.set(r.object_key as string, r.face as Face);
-  }
+  }));
   return out;
 }
 

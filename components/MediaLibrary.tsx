@@ -5,8 +5,10 @@ import { supabase } from "@/lib/supabase";
 import type { CreativeNote } from "@/lib/supabase";
 import type { CreativeRow } from "@/lib/creatives/types";
 import { noteOf } from "@/lib/creatives/notes";
-import { type MediaFile, buildMediaIndex, lookupMedia, getFileBaseName, isVideo, getApproach } from "@/lib/creatives/media";
-import { Icon } from "@/components/ui";
+import { type MediaFile, buildMediaIndex, lookupMedia, getFileBaseName, isVideo } from "@/lib/creatives/media";
+import { byFolder, folderLabel, isOwnFolder } from "@/lib/creatives/folders";
+import FolderMenu, { moveTo } from "@/components/FolderMenu";
+import { Icon, seg } from "@/components/ui";
 
 // "Медиатека" — modal opened from the Creatives toolbar (next to "Загрузить").
 // Shows what's already in R2 vs. what's still missing per CSV creative code
@@ -14,6 +16,12 @@ import { Icon } from "@/components/ui";
 // for base-name matches — see lookupMedia), plus rename/delete on uploaded files,
 // their processing status (thumbnail / RU transcription / ready), and the editable
 // list of geo/variant naming suffixes that drives the base-name fallback.
+// Загруженное — по вкладкам лица (Роман / Рики / Без лица) и папкам внутри, папка открывается по клику; «В папку…»
+// у файла перекладывает его в подход или свою папку (01.12.2026, макет согласован с Даниилом).
+
+type Tab = "ROMAN" | "RICKY" | "NONE";
+const TABS: [Tab, string][] = [["ROMAN", "Роман"], ["RICKY", "Рики"], ["NONE", "Без лица"]];
+const tabOf = (f: MediaFile): Tab => (f.face === "ROMAN" || f.face === "RICKY" ? f.face : "NONE");
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -86,6 +94,22 @@ export default function MediaLibrary({
         .sort((a, b) => a.key.localeCompare(b.key)),
     [media, search]
   );
+  const tabCount = useMemo(() => {
+    const n: Record<Tab, number> = { ROMAN: 0, RICKY: 0, NONE: 0 };
+    for (const f of media) n[tabOf(f)]++;
+    return n;
+  }, [media]);
+  const [pickedTab, setTab] = useState<Tab | null>(null);
+  const tab = pickedTab ?? TABS.find(([t]) => tabCount[t] > 0)?.[0] ?? "ROMAN";
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const folders = useMemo(() => {
+    const m = new Map<string, MediaFile[]>();
+    for (const f of files) if (tabOf(f) === tab) m.set(f.folder ?? "", [...(m.get(f.folder ?? "") ?? []), f]);
+    return [...m].sort((a, b) => byFolder(a[0], b[0]));
+  }, [files, tab]);
+  const allFolders = useMemo(() => [...new Set(media.map((f) => f.folder ?? ""))], [media]);
+  const shown = (f: string) => open.has(f) || search.trim() !== "";
+  const toggleFolder = (f: string) => setOpen((o) => { const n = new Set(o); if (n.has(f)) n.delete(f); else n.add(f); return n; });
 
   const stats = useMemo(() => {
     const realFiles = media.filter((f) => !f.key.startsWith("thumbnails/"));
@@ -190,12 +214,30 @@ export default function MediaLibrary({
           <SuffixManager suffixes={matchSuffixes} onChanged={onSuffixesChanged} />
 
           <div className="card p-5">
-            <h3 className="text-sm font-bold text-zinc-300 mb-4">Загружено ({files.length})</h3>
+            <div className="flex flex-wrap items-center gap-3 mb-4">
+              <h3 className="text-sm font-bold text-zinc-300">Загружено ({files.length})</h3>
+              <div className="seg ml-auto">
+                {TABS.filter(([t]) => t !== "NONE" || tabCount.NONE > 0).map(([t, label]) => (
+                  <button key={t} type="button" onClick={() => setTab(t)} {...seg(tab === t)}>{label} {tabCount[t]}</button>
+                ))}
+              </div>
+            </div>
             <div className="space-y-2">
-              {files.map((file) => (
-                <FileRow key={file.key} file={file} note={notes[getFileBaseName(file.key)]} onRefresh={onRefresh} />
+              {folders.map(([folder, list]) => (
+                <div key={folder} className={shown(folder) ? "border border-violet-600/50 rounded-xl p-2 space-y-1.5" : ""}>
+                  <button type="button" onClick={() => toggleFolder(folder)} aria-expanded={shown(folder)}
+                          className={`w-full flex items-center gap-2.5 text-sm text-left text-zinc-200 ${shown(folder) ? "px-1 py-0.5" : "px-3 py-2 rounded-xl border border-line hover:border-violet-600/50"}`}>
+                    <span className="text-hint w-3">{shown(folder) ? "▾" : "▸"}</span>
+                    {isOwnFolder(folder) ? <Icon name="folder" className="w-3.5 h-3.5 text-violet-400" /> : <span className="text-violet-400">▰</span>}
+                    <b className="flex-1">{folderLabel(folder)}</b>
+                    <small className="text-hint">{isOwnFolder(folder) ? "своя папка · " : ""}{list.length}</small>
+                  </button>
+                  {shown(folder) && list.map((file) => (
+                    <FileRow key={file.key} file={file} note={notes[getFileBaseName(file.key)]} folders={allFolders} onRefresh={onRefresh} />
+                  ))}
+                </div>
               ))}
-              {files.length === 0 && <p className="text-sm text-hint">Ничего не найдено.</p>}
+              {folders.length === 0 && <p className="text-sm text-hint">Ничего не найдено.</p>}
             </div>
           </div>
         </div>
@@ -204,12 +246,18 @@ export default function MediaLibrary({
   );
 }
 
-function FileRow({ file, note, onRefresh }: { file: MediaFile; note: CreativeNote | undefined; onRefresh: () => void }) {
+function FileRow({ file, note, folders, onRefresh }: { file: MediaFile; note: CreativeNote | undefined; folders: string[]; onRefresh: () => void }) {
   const filename = file.key.split("/").pop() ?? file.key;
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(filename);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [moving, setMoving] = useState(false);
+  async function move(to: string) {
+    const { moved, error } = await moveTo([file.key], to);
+    if (moved.length) onRefresh();
+    return error;
+  }
 
   async function saveRename() {
     if (name === filename) { setEditing(false); return; }
@@ -278,7 +326,6 @@ function FileRow({ file, note, onRefresh }: { file: MediaFile; note: CreativeNot
           <p className="text-sm text-zinc-200 truncate">{filename}</p>
         )}
         <div className="flex items-center gap-1.5 flex-wrap mt-1">
-          <span className="text-[11px] text-hint">{getApproach(getFileBaseName(file.key), file.key)}</span>
           <ProcessingBadges file={file} note={note} />
         </div>
         {error && <p className="text-[11px] text-red-400 mt-0.5">{error}</p>}
@@ -302,6 +349,12 @@ function FileRow({ file, note, onRefresh }: { file: MediaFile; note: CreativeNot
             <button onClick={() => setEditing(true)} disabled={busy} className="text-xs px-2.5 py-1 rounded-lg border border-line text-zinc-300 hover:border-violet-600/50 transition disabled:opacity-50">
               Переименовать
             </button>
+            <span className="relative">
+              <button onClick={() => setMoving(true)} disabled={busy} className="text-xs px-2.5 py-1 rounded-lg border border-line text-zinc-300 hover:border-violet-600/50 transition disabled:opacity-50">
+                В папку…
+              </button>
+              {moving && <FolderMenu folders={folders} current={file.folder} count={1} onPick={move} onClose={() => setMoving(false)} className="top-full right-0 mt-2" />}
+            </span>
             <button onClick={handleDelete} disabled={busy} className="text-xs px-2.5 py-1 rounded-lg border border-red-900/40 text-red-400 hover:border-red-600/50 transition disabled:opacity-50">
               Удалить
             </button>

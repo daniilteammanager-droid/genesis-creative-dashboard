@@ -7,9 +7,11 @@ import { getConnection } from "@/lib/connections/store";
 import { callTool, listLandings } from "@/lib/torro/mcp";
 import { accountPages } from "@/lib/antireject/meta";
 import { mayManageKey } from "@/lib/creatives/access";
-import { parseCreativeCode } from "@/lib/creatives/code";
+import { approachIn, parseCreativeCode } from "@/lib/creatives/code";
 import { accountsOf, toState } from "@/lib/alerts/cabinets";
 import { facesOf, type Face } from "@/lib/creatives/faces";
+import { folderOf } from "@/lib/creatives/folders";
+import { foldersOf } from "@/lib/creatives/foldersDb";
 import type { Profile } from "@/lib/auth/types";
 
 // Что можно выбрать в форме автозалива (Decision 081): свои кабинеты, их пиксели и
@@ -101,12 +103,14 @@ export interface LibraryItem {
   key: string; code: string; kind: "video" | "image";
   approach: string; version: string; bytes: number; uploadedAt: string; thumb: string | null;
   face: Face | null;          // Роман / Рики — ставится при загрузке (Decision 086)
+  folder: string;             // папка во вкладке лица: своя (media_folders) или по коду (folders.ts); "" — «Без подхода»
 }
 
 // Креативы — только те, что человек сам загрузил в Медиатеку, легаси-библиотеки здесь нет.
 // У баера это его папка bN/ (её задаёт сервер при загрузке, Decision 077), у владельца и
 // тимлида папки нет — их загрузки по creative_uploads. Как в библиотеке Артёма: вкладки по
 // лицу, внутри папки «подход → версия» (подход и версия — из кода). Старое имя — «Без подхода» / «Без версии».
+// Переложенный в другой подход или свою папку — там (media_folders, 28.11.2026).
 export async function myCreatives(me: Profile): Promise<LibraryItem[]> {
   let mine: (key: string) => boolean;
   if (me.role === "buyer") mine = (key) => mayManageKey(me, key);
@@ -131,17 +135,18 @@ export async function myCreatives(me: Profile): Promise<LibraryItem[]> {
       const parsed = parseCreativeCode(code);
       out.push({
         key, code, kind: /mp4|mov/i.test(m[1]) ? "video" : "image",
-        approach: parsed.scheme === "v2" ? parsed.approach : "",
+        approach: parsed.scheme === "v2" ? parsed.approach : (approachIn(code) ?? ""),
         version: parsed.scheme === "v2" ? `v${parsed.version}` : (/(?:^|-)(v\d+)(?:-|$)/.exec(code)?.[1] ?? ""),
-        bytes: o.Size ?? 0, uploadedAt: o.LastModified?.toISOString() ?? "", thumb: null, face: null,
+        bytes: o.Size ?? 0, uploadedAt: o.LastModified?.toISOString() ?? "", thumb: null, face: null, folder: "",
       });
     }
     token = r.IsTruncated ? r.NextContinuationToken : undefined;
   } while (token);
   const pub = process.env.R2_PUBLIC_URL;
-  const faces = await facesOf(out.map((c) => c.key));
+  const [faces, folders] = await Promise.all([facesOf(out.map((c) => c.key)), foldersOf(out.map((c) => c.key))]);
   for (const c of out) {
     c.face = faces.get(c.key) ?? null;
+    c.folder = folderOf(c.key, folders.get(c.key));
     const t = c.kind === "image" ? c.key : thumbs.get(c.code);
     c.thumb = t ? `${pub}/${t}` : null;
   }

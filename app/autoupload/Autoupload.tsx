@@ -449,6 +449,10 @@ export default function Autoupload() {
                          setOpt((o) => (o ? { ...o, creatives: o.creatives.map((c) => (c.key === key ? { ...c, key: newKey, code } : c)) } : o));
                          set({ adsets: f.adsets.map((a) => ({ ...a, creatives: a.creatives.map((c) => (c.key === key ? { ...c, key: newKey, code } : c)) })) });
                        }}
+                       onMove={(moved) => {
+                         const to = new Map(moved.map((m) => [m.key, m.folder]));
+                         setOpt((o) => (o ? { ...o, creatives: o.creatives.map((c) => (to.has(c.key) ? { ...c, folder: to.get(c.key)! } : c)) } : o));
+                       }}
                        onDelete={(key) => {
                          setOpt((o) => (o ? { ...o, creatives: o.creatives.filter((c) => c.key !== key) } : o));
                          set({ adsets: f.adsets.map((a) => ({ ...a, creatives: a.creatives.filter((c) => c.key !== key) })) });

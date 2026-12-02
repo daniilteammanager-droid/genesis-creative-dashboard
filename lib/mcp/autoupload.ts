@@ -134,10 +134,20 @@ const keyView = (keys: UploadKey[]) => {
   return keys.map((k) => ({ id: k.id, name: k.name, app_id: k.appId ?? undefined, active: k === on, can_write: k.canWrite, error: k.lastError ?? undefined }));
 };
 
+// Папки Медиатеки по вкладкам лица — что есть, куда перекладывать (move_media).
+export const foldersView = (items: { face: string | null; folder: string }[]) => {
+  const m = new Map<string, { face: string | null; folder: string; files: number }>();
+  for (const c of items) {
+    const k = `${c.face}|${c.folder}`;
+    m.set(k, { face: c.face, folder: c.folder || "без подхода", files: (m.get(k)?.files ?? 0) + 1 });
+  }
+  return [...m.values()].sort((x, y) => String(x.face).localeCompare(String(y.face)) || x.folder.localeCompare(y.folder));
+};
+
 const getOptions: Tool = {
   name: "get_autoupload_options",
   title: "Автозалив: из чего собирать",
-  description: "Что есть для автозалива, как на странице «Автозалив»: свои живые кабинеты (refresh — перепроверить вживую, как «Обновить кабинеты»), сохранённые сборки, ссылки MVP (лендинги Torro), креативы своей Медиатеки (поиск по коду, лицу, подходу, версии), допустимые GEO, лица, воронки, ленды, аудитории и CTA, ключи (приложения Meta), которыми можно заливать, — active у того, каким заливает сейчас. С account_id — ещё пиксели и Facebook-страницы этого кабинета (вживую из Meta).",
+  description: "Что есть для автозалива, как на странице «Автозалив»: свои живые кабинеты (refresh — перепроверить вживую, как «Обновить кабинеты»), сохранённые сборки, ссылки MVP (лендинги Torro), креативы своей Медиатеки (поиск по коду, лицу, папке, подходу, версии; folder — где лежит, folders — папки по вкладкам лица), допустимые GEO, лица, воронки, ленды, аудитории и CTA, ключи (приложения Meta), которыми можно заливать, — active у того, каким заливает сейчас. С account_id — ещё пиксели и Facebook-страницы этого кабинета (вживую из Meta).",
   inputSchema: {
     type: "object",
     properties: {
@@ -145,7 +155,8 @@ const getOptions: Tool = {
       refresh: { type: "boolean", description: "«Обновить кабинеты»: перепроверить статусы своих кабинетов вживую в Meta (как кнопка на странице). Без него — из склада." },
       search: { type: "string", description: "Часть кода креатива: t38, storytell, b2." },
       face: { type: "string", enum: ["ROMAN", "RICKY"], description: "Креативы одного лица — вкладки Роман / Рики." },
-      approach: { type: "string", description: "Подход: storytell, edit, balance, qa…" },
+      approach: { type: "string", description: "Подход по коду: storytell, edit, balance, qa…" },
+      folder: { type: "string", description: "Папка во вкладке лица: подход или своя («Старые нейминги»); «без подхода» — файлы без подхода." },
       version: { type: "string", description: "Версия: v1 (исходники — для уникализации), v2…" },
       limit: { type: "integer", description: "Сколько креативов списком, 1–200. По умолчанию 40, свежие первыми." },
     },
@@ -156,7 +167,8 @@ const getOptions: Tool = {
     const [accounts, landings, creatives, saved, keys] = await Promise.all([myAccounts(me, a.refresh === true), myLandings(me).catch(() => []), myCreatives(me), drafts(me.id),
       me.actor ? Promise.resolve(null) : uploadKeys(me.id)]);   // ключ автозалива джуну не виден (Decision 127)
     const q = str(a.search).toLowerCase(), face = str(a.face).toUpperCase(), approach = str(a.approach).toLowerCase(), version = str(a.version).toLowerCase();
-    const found = creatives.filter((c) => (!q || c.code.includes(q)) && (!face || c.face === face) && (!approach || c.approach === approach) && (!version || c.version === version));
+    const folder = str(a.folder).toLowerCase(), folderOk = (f: string) => !folder || (f || "без подхода").toLowerCase() === folder;
+    const found = creatives.filter((c) => (!q || c.code.includes(q)) && (!face || c.face === face) && (!approach || c.approach === approach) && (!version || c.version === version) && folderOk(c.folder));
     const limit = Math.min(200, Math.max(1, Number.isInteger(a.limit) ? (a.limit as number) : 40));
     const acc = str(a.account_id).replace(/^act_/, "");
     const details = acc ? await accountDetails(me, acc).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); }) : null;
@@ -168,7 +180,8 @@ const getOptions: Tool = {
         one_to_one: !!d.form.oneToOne, paused: !!d.form.paused,
       })),
       landings: landings.slice(0, 15).map((l) => ({ id: l.id, name: l.name, url: l.url, series: l.series })),
-      creatives: found.slice(0, limit).map((c) => ({ code: c.code, key: c.key, kind: c.kind, face: c.face, approach: c.approach || undefined, version: c.version || undefined, uploaded: c.uploadedAt.slice(0, 10) })),
+      creatives: found.slice(0, limit).map((c) => ({ code: c.code, key: c.key, kind: c.kind, face: c.face, folder: c.folder || "без подхода", approach: c.approach || undefined, version: c.version || undefined, uploaded: c.uploadedAt.slice(0, 10) })),
+      folders: foldersView(creatives),
       more_creatives: Math.max(0, found.length - limit) || undefined,
       pixels: details?.pixels, pages: details?.pages,
       keys: keys ? keyView(keys) : undefined,

@@ -85,15 +85,18 @@ export function geoOf(code: string): string {
   return parsed.scheme === "v2" ? parsed.geo : parsed.secondSegment;
 }
 
-// Подход. У новых кодов он зашит в само имя; у старых — угадывался по папке в R2, куда
-// файл сложили. Второе перестаёт работать само собой: загрузка раскладывает новые файлы
-// по первым буквам имени, то есть всё новое падает в vid/ и stat/.
+// Подход. У новых кодов он зашит в само имя — второй сегмент, даже без гео на конце: нейминг разрешает и
+// «…-b1-es», и «…-b1-es-es» (vid-edit-t44-v1-b1-es — edit, Артём 28.11.2026). У старых — угадывался по папке в R2,
+// куда файл сложили. Второе перестаёт работать само собой: загрузка раскладывает новые файлы по первым буквам имени.
 export function approachOf(code: string, fileKey?: string): string {
   const parsed = parseCreativeCode(code);
   if (parsed.scheme === "v2") return parsed.approach;
+  const loose = approachIn(code);
+  if (loose) return loose;
   if (!fileKey) return "unknown";
   const slash = fileKey.indexOf("/");
-  return slash > 0 ? fileKey.slice(0, slash) : "unknown";
+  // Папка баера bN/ — чья, а не подход (Decision 034).
+  return slash > 0 && !/^b\d+$/i.test(fileKey.slice(0, slash)) ? fileKey.slice(0, slash) : "unknown";
 }
 
 // Байер-автор кода. Есть только у новых кодов — у старых принадлежности в имени не было.
@@ -118,6 +121,8 @@ export function shootKey(code: string): string | undefined {
 // нему (08.11.2026), язык, гео и всё после vN не важны.
 export const versionCode = (name: string) => /^([a-z]+-[a-z0-9]+-t\d+-v\d+)(?![a-z0-9])/.exec(normalize(name))?.[1] ?? null;
 // Номер текста: …-t30-v9… → t30. Свой у каждого баера — t30 Артёма и t30 Андрея разные тексты.
+// Подход по коду до vN: vid-edit-t44-v1-b1-es → edit. Как versionCode — читается и у имён не по схеме.
+export const approachIn = (name: string) => /^[a-z]+-([a-z0-9]+)-t\d+-v\d+(?![a-z0-9])/.exec(normalize(name))?.[1] ?? null;
 export const textNoOf = (name: string) => /^[a-z]+-[a-z0-9]+-(t\d+)-v\d+(?![a-z0-9])/.exec(normalize(name))?.[1] ?? null;
 export const buyerCodeIn = (name: string) => /-(b\d+)(?![a-z0-9])/.exec(normalize(name))?.[1] ?? null;
 

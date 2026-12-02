@@ -2,8 +2,11 @@ import { S3Client, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { NextResponse } from "next/server";
 import { getSeat } from "@/lib/auth/server";
 import { mayManageKey, maySeeKey } from "@/lib/creatives/access";
-import { libraryOf } from "@/lib/creatives/media";
+import { libraryOf, type MediaFile } from "@/lib/creatives/media";
 import { libraryScope } from "@/lib/warehouse/creatives";
+import { facesOf } from "@/lib/creatives/faces";
+import { folderOf } from "@/lib/creatives/folders";
+import { foldersOf } from "@/lib/creatives/foldersDb";
 
 const s3 = new S3Client({
   region: "auto",
@@ -63,8 +66,9 @@ export async function GET(req: Request) {
 
     // Возвращаем медиафайлы (без thumbnails/), для видео добавляем posterUrl
     const mediaFiles = allFiles
-      // variants/ — результаты уникализации (Decision 076), не крео библиотеки.
-      .filter((f) => !f.key.startsWith("thumbnails/") && !f.key.startsWith("variants/") && maySeeKey(me, f.key))
+      // variants/ — результаты уникализации (Decision 076), originals/ — исходники до сжатия (Decision 080): не крео библиотеки.
+      // originals/bN/ папкой баера не считается — без этого баеру уходили исходники чужих баеров (01.12.2026: 114 файлов у b1).
+      .filter((f) => !/^(thumbnails|variants|originals)\//.test(f.key) && maySeeKey(me, f.key))
       .map((f) => {
         const isVideo = /\.(mov|mp4)$/i.test(f.key);
         const posterUrl = isVideo ? thumbnailMap.get(fileBasename(f.key)) : undefined;
@@ -74,9 +78,17 @@ export async function GET(req: Request) {
 
     // ?for=library — Медиатека: баеру только его крео — из его статистики и свои загрузки
     // (03.11.2026). Плитке нужен весь список: файл к строке ищется по всему бакету (Decision 036).
-    if (me.role === "buyer" && new URL(req.url).searchParams.get("for") === "library") {
-      const { names, suffixes } = await libraryScope(me.id);
-      return NextResponse.json(libraryOf(mediaFiles, names, suffixes), { headers: { "Cache-Control": "private, no-store" } });
+    // У каждого файла — лицо и папка: вкладки Роман / Рики и папки внутри (01.12.2026).
+    if (new URL(req.url).searchParams.get("for") === "library") {
+      let list: MediaFile[] = mediaFiles;
+      if (me.role === "buyer") {
+        const { names, suffixes } = await libraryScope(me.id);
+        list = libraryOf(mediaFiles, names, suffixes);
+      }
+      const keys = list.map((f) => f.key);
+      const [faces, folders] = await Promise.all([facesOf(keys), foldersOf(keys)]);
+      return NextResponse.json(list.map((f) => ({ ...f, face: faces.get(f.key) ?? null, folder: folderOf(f.key, folders.get(f.key)) })),
+        { headers: { "Cache-Control": "private, no-store" } });
     }
 
     return NextResponse.json(mediaFiles, {
