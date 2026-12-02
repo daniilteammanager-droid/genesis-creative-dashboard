@@ -6,7 +6,7 @@ import { loadReportTree, type TreeNode } from "@/lib/warehouse/reportTree";
 import { loadCreativeDetail } from "@/lib/warehouse/creativeDetail";
 import type { Sums as DetailSums } from "@/lib/creatives/detail";
 import { loadCheck, type CheckGroup } from "@/lib/warehouse/check";
-import { latest } from "@/lib/ai/creo";
+import { latest, otherVersionTranscript } from "@/lib/ai/creo";
 import { VERDICTS, pickTranscript, textBase, type Verdict } from "@/lib/ai/prompt";
 import { buyerCodeIn, parseCreativeCode, parseName } from "@/lib/creatives/code";
 import { ingestForUser } from "@/lib/warehouse/ingest";
@@ -336,7 +336,7 @@ const getCreative: Tool = {
 const getTranscript: Tool = {
   name: "get_transcript",
   title: "Расшифровка крео",
-  description: "Текст видео крео по-русски (расшифровка воркера). Ищется по точному имени, иначе — по тому же тексту и версии (код до vN). Баеру — только свои крео (свой bN) и общие без кода баера.",
+  description: "Текст видео крео по-русски (расшифровка воркера). Ищется по точному имени, иначе — по тому же тексту и версии (код до vN), иначе — как в модалке крео: другая версия того же текста tN того же баера (у готовой уникализации v70 — расшифровка v1). Баеру — только свои крео (свой bN) и общие без кода баера.",
   inputSchema: {
     type: "object",
     properties: { name: { type: "string", description: "Имя крео или файла, например vid-storytell-t31-v1-b2-es-ar." } },
@@ -359,7 +359,8 @@ const getTranscript: Tool = {
     // Дела баера — только дела баера: чужой bN не отдаём никогда, общие (без bN) — можно.
     const mine = me.role === "buyer" ? rows.filter((r) => { const b = buyerCodeIn(r.code); return b === null || b === (me.buyer_code ?? "").toLowerCase(); }) : rows;
     const direct = mine.find((r) => r.code === key);
-    const text = direct?.text ?? pickTranscript(mine, me.role === "buyer" ? me.buyer_code : buyerCodeIn(name));
+    const text = direct?.text ?? pickTranscript(mine, me.role === "buyer" ? me.buyer_code : buyerCodeIn(name))
+      ?? await otherVersionTranscript(name, me.role === "buyer" ? me.buyer_code : null);
     if (!text) return { name, transcript: null, note: "Расшифровки нет: видео не загружено в Медиатеку, ещё не расшифровано или это не твоё крео." };
     return { name, matched: direct?.code ?? mine.find((r) => r.text === text)?.code, transcript: text };
   },

@@ -6,6 +6,8 @@ import { escapeHtml } from "@/lib/telegram/api";
 import { loadTrafficReport, type TrafficReport } from "@/lib/traffic-report/load";
 import { geoName, regionName, stageOf, REST, type Cell, type Sums } from "@/lib/traffic-report/build";
 import { dashboardUrl } from "@/lib/alerts/autocheck";
+import { buyerCodeIn, textNoOf } from "@/lib/creatives/code";
+import { notesMap, transcriptOf as noteTranscript } from "@/lib/creatives/notes";
 import { aiReady, ask, CREO_MODEL } from "./claude";
 import { CREO_SYSTEM, WINDOW_DAYS, creoPrompt, dataHash, parseVerdict, pickTranscript, textBase, toTelegramHtml, type CreoFacts, type Verdict } from "./prompt";
 
@@ -60,7 +62,19 @@ async function transcriptOf(creo: string, buyerCode: string | null): Promise<str
   if (!base) return null;
   const { data } = await db().from("creative_notes").select("creative_code, transcription_ru")
     .or(`creative_code.ilike.${base},creative_code.ilike.${base}-*`).not("transcription_ru", "is", null).limit(50);
-  return pickTranscript((data ?? []).map((r) => ({ code: r.creative_code as string, text: r.transcription_ru as string })), buyerCode);
+  return pickTranscript((data ?? []).map((r) => ({ code: r.creative_code as string, text: r.transcription_ru as string })), buyerCode)
+    ?? otherVersionTranscript(creo, buyerCode);
+}
+
+// Расшифровки своей версии нет (готовая уникализация v70 — у неё своей нет, Decision 133; перемонтаж) — как модалка крео
+// (Decision 112): другая версия того же текста tN того же баера, та же версия и подход первыми. Чужой bN — никогда:
+// баер кода должен совпасть с buyerCode, если он задан. Для AI-разбора и get_transcript.
+export async function otherVersionTranscript(code: string, buyerCode: string | null): Promise<string | null> {
+  const t = textNoOf(code), b = buyerCodeIn(code);
+  if (!t || !b || (buyerCode && buyerCode.toLowerCase() !== b)) return null;
+  const { data } = await db().from("creative_notes").select("creative_code, transcription_ru, ignored, updated_at")
+    .ilike("creative_code", `%-${t}-%${b}%`).not("transcription_ru", "is", null).limit(200);
+  return noteTranscript(notesMap((data ?? []) as Parameters<typeof notesMap>[0], []), code);
 }
 
 // Вся команда за 30 дней — ради средних по регионам; в ответ баеру чужие цифры не уходят.
