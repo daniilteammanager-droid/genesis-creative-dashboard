@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getSeat } from "@/lib/auth/server";
 import { juniorDid } from "@/lib/telegram/links";
 import { addMetaKey, deleteMetaKey, listMetaKeys } from "@/lib/connections/metaKeys";
+import { switchActiveKey } from "@/lib/connections/activeKey";
 import { warehouse } from "@/lib/warehouse/read";
 import { ingestSoon } from "@/lib/warehouse/kick";
 
@@ -52,6 +53,25 @@ export async function POST(req: Request) {
     await addMetaKey(me.id, name ?? "", token ?? "");
     ingestSoon(me.id);
     await juniorDid(me, `добавил ключ Meta «${(name ?? "").trim() || "без названия"}»`);
+    return NextResponse.json(await view(me.id));
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+// Сделать ключ активным (Decision 136): в Meta дашборд ходит только им. Новый ключ не видит часть своих кабинетов —
+// 409 со списком, без confirm не переключаем: эти кабинеты перестанут обновляться.
+export async function PATCH(req: Request) {
+  const me = await getSeat();
+  if (!me) return NextResponse.json({ error: "Нужно войти" }, { status: 401 });
+  try {
+    const { id, confirm } = (await req.json()) as { id?: string; confirm?: boolean };
+    if (!id) return fail("Нет id ключа");
+    const r = await switchActiveKey(me.id, id, confirm === true);
+    if (!r.switched) {
+      return NextResponse.json({ error: `«${r.name}» не видит ${r.unseen.length} своих кабинетов — они перестанут обновляться`, unseen: r.unseen }, { status: 409 });
+    }
+    await juniorDid(me, `сделал активной прилку Meta «${r.name}»`);
     return NextResponse.json(await view(me.id));
   } catch (e) {
     return fail(e);

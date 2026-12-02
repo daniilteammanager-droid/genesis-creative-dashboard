@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import type { MetaKeyView } from "@/lib/connections/metaKeys";
 
-// Источник расхода — ровно один (Decision 061): Meta (ключей сколько угодно,
-// все работают одновременно), Dolphin Cloud (Decision 063) или FB Tool (Decision 071).
+// Источник расхода — ровно один (Decision 061): Meta (ключей сколько угодно, в Meta ходит один — активный,
+// остальные в запасе, Decision 136), Dolphin Cloud (Decision 063) или FB Tool (Decision 071).
 // Это источник Facebook; Telegram Ads — своей карточкой рядом (Decision 069).
 
 const card = "card p-6";
@@ -27,6 +27,8 @@ export default function MetaKeys() {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
+  // Новая активная прилка не видит часть кабинетов — ждём «всё равно» (Decision 136).
+  const [unseen, setUnseen] = useState<{ id: string; names: string[] } | null>(null);
   // Какой источник смотрим, пока ни один не подключён. Подключён — только он.
   const [pick, setPick] = useState<Source>("meta");
   const [dolphinToken, setDolphinToken] = useState("");
@@ -55,6 +57,24 @@ export default function MetaKeys() {
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : "Сеть не ответила" });
       return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function makeActive(id: string, force = false) {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/meta-keys", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, confirm: force }) });
+      const d = (await res.json().catch(() => null)) as (State & { error?: string; unseen?: { name: string }[] }) | null;
+      if (res.status === 409 && d?.unseen) { setUnseen({ id, names: d.unseen.map((c) => c.name) }); return; }
+      if (!res.ok || !d) throw new Error(d?.error ?? "Не получилось — попробуй ещё раз");
+      setState(d);
+      setUnseen(null);
+      setMsg({ ok: true, text: "Прилка активна — дашборд ходит в Meta через неё" });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : "Сеть не ответила" });
     } finally {
       setBusy(false);
     }
@@ -239,6 +259,9 @@ export default function MetaKeys() {
                 </p>
                 {k.lastError && <p className="text-[11px] text-red-300 mt-1">Последняя ошибка: {k.lastError}</p>}
               </div>
+              {keys.length > 1 && (k.active
+                ? <span className="text-[11px] px-2.5 py-1 rounded-full border border-violet-500/40 text-violet-300">активная</span>
+                : <button type="button" disabled={busy} onClick={() => makeActive(k.id)} className="btn btn-sm">сделать активной</button>)}
               <span className={`text-[11px] px-2.5 py-1 rounded-full border ${k.canWrite
                 ? "bg-green-900/30 text-green-400 border-green-800/30"
                 : "bg-amber-900/20 text-amber-300 border-amber-800/30"}`}>
@@ -254,6 +277,27 @@ export default function MetaKeys() {
             </div>
           ))}
         </div>
+      )}
+
+      {shown === "meta" && unseen && (
+        <div className="border border-amber-800/40 bg-amber-900/10 rounded-xl px-4 py-3 mb-4 text-[12px] text-amber-300 leading-relaxed">
+          <p>
+            Эта прилка не видит {unseen.names.length} твоих кабинетов: {unseen.names.slice(0, 12).join(", ")}
+            {unseen.names.length > 12 && ` и ещё ${unseen.names.length - 12}`}. Если сделать её активной, они перестанут
+            обновляться, станут «пропал» и через два дня освободятся.
+          </p>
+          <div className="flex gap-2 mt-2">
+            <button type="button" disabled={busy} onClick={() => makeActive(unseen.id, true)} className="btn btn-sm">всё равно сделать активной</button>
+            <button type="button" disabled={busy} onClick={() => setUnseen(null)} className="btn btn-sm">отмена</button>
+          </div>
+        </div>
+      )}
+
+      {shown === "meta" && keys.length > 1 && (
+        <p className="text-[12px] text-hint leading-relaxed mb-4">
+          В Meta дашборд ходит одной прилкой — активной: расход, кабинеты, Live Manager, антиотклон, автозалив. Остальные
+          лежат в запасе и кабинеты не опрашивают — лимит запросов у кабинета общий для всех прилок.
+        </p>
       )}
 
       {shown === "meta" && readOnly > 0 && (

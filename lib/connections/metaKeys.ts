@@ -1,9 +1,11 @@
 import { warehouse } from "@/lib/warehouse/read";
 import { encryptSecret, decryptSecret, secretHint } from "./crypto";
 
-// Ключи Meta. У человека их может быть несколько — у Артёма шесть приложений,
-// каждое на свою пачку БМ (Decision 061). Все активны сразу, переключателя нет:
-// загрузка и чек собирают кабинеты со всех ключей человека.
+// Ключи Meta. У человека их может быть несколько (Decision 061), но в Meta дашборд ходит одним — активным
+// (Decision 136, 01.12.2026): лимит запросов у кабинета общий для всех приложений, и опрос кабинета каждым ключом
+// съедал его в разы быстрее. Остальные ключи — в запасе: их не читают ни загрузка, ни проверка кабинетов, ни Live
+// Manager, ни антиотклон, ни автозалив. Активный — ровно один (meta_keys.active, миграция 065); переключают на
+// «Интеграциях» и через AI-доступ (set_active_meta_key, lib/connections/activeKey.ts).
 //
 // Таблица закрыта от браузера (021_sources.sql). Сам токен наружу не отдаётся
 // никогда — только подсказка, права и состояние.
@@ -25,28 +27,50 @@ export interface MetaKeyView {
   lastError: string | null;
   lastOkAt: string | null;
   createdAt: string;
+  active: boolean;
 }
 
 export async function listMetaKeys(userId: string): Promise<MetaKeyView[]> {
   const { data, error } = await warehouse().from("meta_keys")
-    .select("id, name, token_hint, app_id, scopes, expires_at, last_error, last_ok_at, created_at")
+    .select("id, name, token_hint, app_id, scopes, expires_at, last_error, last_ok_at, created_at, active")
     .eq("user_id", userId).order("created_at");
   if (error) throw new Error(error.message);
   return (data ?? []).map((k) => ({
     id: k.id, name: k.name, hint: k.token_hint, appId: k.app_id, scopes: k.scopes ?? [],
     canWrite: (k.scopes ?? []).includes(WRITE_SCOPE),
-    expiresAt: k.expires_at, lastError: k.last_error, lastOkAt: k.last_ok_at, createdAt: k.created_at,
+    expiresAt: k.expires_at, lastError: k.last_error, lastOkAt: k.last_ok_at, createdAt: k.created_at, active: Boolean(k.active),
   }));
 }
 
-// Расшифрованные ключи — только серверному коду, который идёт в Meta.
+// Активный ключ из ключей человека (по дате добавления): отмеченный, а без отметки — самый старый, как миграция 065.
+export const pickActive = <T extends { active?: boolean | null }>(keys: T[]): T | null => keys.find((k) => k.active) ?? keys[0] ?? null;
+
+// Расшифрованный ключ — только серверному коду, который идёт в Meta. Один, активный (Decision 136): список —
+// чтобы потребители не менялись. Пусто — ключей нет.
 export async function metaTokensOf(userId: string): Promise<{ id: string; token: string; canWrite: boolean }[]> {
-  const { data, error } = await warehouse().from("meta_keys").select("id, token_enc, scopes").eq("user_id", userId).order("created_at");
+  const { data, error } = await warehouse().from("meta_keys").select("id, token_enc, scopes, active").eq("user_id", userId).order("created_at");
   if (error) throw new Error(error.message);
-  return (data ?? []).map((k) => ({
+  const k = pickActive(data ?? []);
+  return k ? [{
     id: k.id as string, token: decryptSecret(k.token_enc as string),
     canWrite: ((k.scopes as string[] | null) ?? []).includes(WRITE_SCOPE),
-  }));
+  }] : [];
+}
+
+// Ключ по id — для проверки перед тем, как сделать его активным (activeKey.ts).
+export async function metaTokenById(userId: string, id: string): Promise<string | null> {
+  const { data } = await warehouse().from("meta_keys").select("token_enc").eq("user_id", userId).eq("id", id).maybeSingle();
+  return data ? decryptSecret(data.token_enc as string) : null;
+}
+
+// Сделать ключ активным: одна отметка на человека (уникальный индекс), сначала снимаем прежнюю.
+export async function setActiveMetaKey(userId: string, id: string): Promise<void> {
+  const db = warehouse();
+  const off = await db.from("meta_keys").update({ active: false }).eq("user_id", userId).eq("active", true).neq("id", id);
+  if (off.error) throw new Error(off.error.message);
+  const on = await db.from("meta_keys").update({ active: true }).eq("user_id", userId).eq("id", id).select("id");
+  if (on.error) throw new Error(on.error.message);
+  if (!on.data?.length) throw new Error("Такого ключа нет");
 }
 
 interface TokenInfo { appId: string | null; scopes: string[]; expiresAt: string | null }
@@ -98,9 +122,11 @@ export async function addMetaKey(userId: string, name: string, token: string): P
   if (typeof info === "string") throw new Error(info);
 
   const db = warehouse();
+  // Первый ключ сразу активный; следующие ложатся в запас — активным его делают сами (Decision 136).
+  const { count: actives } = await db.from("meta_keys").select("id", { count: "exact", head: true }).eq("user_id", userId).eq("active", true);
   const { data, error } = await db.from("meta_keys").insert({
     user_id: userId, name: label, token_enc: encryptSecret(clean), token_hint: secretHint(clean),
-    app_id: info.appId, scopes: info.scopes, expires_at: info.expiresAt, last_ok_at: new Date().toISOString(),
+    app_id: info.appId, scopes: info.scopes, expires_at: info.expiresAt, last_ok_at: new Date().toISOString(), active: !actives,
   }).select("id").single();
   if (error) throw new Error(error.message);
 
@@ -118,7 +144,11 @@ export async function deleteMetaKey(userId: string, id: string): Promise<void> {
   const db = warehouse();
   const { error } = await db.from("meta_keys").delete().eq("id", id).eq("user_id", userId);
   if (error) throw new Error(error.message);
-  const { count } = await db.from("meta_keys").select("id", { count: "exact", head: true }).eq("user_id", userId);
+  const { data: left } = await db.from("meta_keys").select("id, active").eq("user_id", userId).order("created_at");
+  // Сняли активный — активным становится самый старый из оставшихся, чтобы склад не встал.
+  const next = pickActive(left ?? []);
+  if (next && !next.active) await setActiveMetaKey(userId, next.id as string);
+  const count = left?.length ?? 0;
   if (!count) {
     await db.from("buyer_connections").update({
       spend_source: null, spend_backfilled_from: null, spend_backfill_done: false,

@@ -3,7 +3,6 @@ import { warehouse } from "@/lib/warehouse/read";
 import { selfOf, type Profile } from "@/lib/auth/types";
 import { accountDetails, myAccounts, myCreatives, myLandings } from "@/lib/autoupload/options";
 import { cancelJob, createJob, listJobs, planFor, resumeJob } from "@/lib/autoupload/jobs";
-import { activeKey, setUploadKey, uploadKeys, type UploadKey } from "@/lib/autoupload/key";
 import { ACTORS, CTAS, FUNNEL_LANDERS, GEOS, MARKERS, TARGETS, cabCode, type Plan } from "@/lib/autoupload/plan";
 import { draftInput, expandSet, type DraftForm } from "@/lib/autoupload/sets";
 import { issueUpload } from "@/lib/creatives/upload";
@@ -128,12 +127,6 @@ const PLAN_PROPS = {
   },
 };
 
-// Ключи залива без токенов: active — каким заливает сейчас (Decision 130).
-const keyView = (keys: UploadKey[]) => {
-  const on = activeKey(keys);
-  return keys.map((k) => ({ id: k.id, name: k.name, app_id: k.appId ?? undefined, active: k === on, can_write: k.canWrite, error: k.lastError ?? undefined }));
-};
-
 // Папки Медиатеки по вкладкам лица — что есть, куда перекладывать (move_media).
 export const foldersView = (items: { face: string | null; folder: string }[]) => {
   const m = new Map<string, { face: string | null; folder: string; files: number }>();
@@ -147,8 +140,7 @@ export const foldersView = (items: { face: string | null; folder: string }[]) =>
 const getOptions: Tool = {
   name: "get_autoupload_options",
   title: "Автозалив: из чего собирать",
-  description: "Что есть для автозалива, как на странице «Автозалив»: свои живые кабинеты (refresh — перепроверить вживую, как «Обновить кабинеты»), сохранённые сборки, ссылки MVP (лендинги Torro), креативы своей Медиатеки (поиск по коду, лицу, папке, подходу, версии; folder — где лежит, folders — папки по вкладкам лица), допустимые GEO, лица, воронки, ленды, аудитории и CTA, ключи (приложения Meta), которыми можно заливать, — active у того, каким заливает сейчас. С account_id — ещё пиксели и Facebook-страницы этого кабинета (вживую из Meta).",
-  inputSchema: {
+  description: "Что есть для автозалива, как на странице «Автозалив»: свои живые кабинеты (refresh — перепроверить вживую, как «Обновить кабинеты»), сохранённые сборки, ссылки MVP (лендинги Torro), креативы своей Медиатеки (поиск по коду, лицу, папке, подходу, версии; folder — где лежит, folders — папки по вкладкам лица), допустимые GEO, лица, воронки, ленды, аудитории и CTA. Заливает своё приложение автозалива, а без него — активная прилка Meta (get_meta_keys). С account_id — ещё пиксели и Facebook-страницы этого кабинета (вживую из Meta).",  inputSchema: {
     type: "object",
     properties: {
       account_id: { type: "string", description: "Кабинет, для которого нужны пиксели и страницы." },
@@ -164,8 +156,7 @@ const getOptions: Tool = {
   },
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true, title: "Автозалив: из чего собирать" },
   async run({ me }, a) {
-    const [accounts, landings, creatives, saved, keys] = await Promise.all([myAccounts(me, a.refresh === true), myLandings(me).catch(() => []), myCreatives(me), drafts(me.id),
-      me.actor ? Promise.resolve(null) : uploadKeys(me.id)]);   // ключ автозалива джуну не виден (Decision 127)
+    const [accounts, landings, creatives, saved] = await Promise.all([myAccounts(me, a.refresh === true), myLandings(me).catch(() => []), myCreatives(me), drafts(me.id)]);
     const q = str(a.search).toLowerCase(), face = str(a.face).toUpperCase(), approach = str(a.approach).toLowerCase(), version = str(a.version).toLowerCase();
     const folder = str(a.folder).toLowerCase(), folderOk = (f: string) => !folder || (f || "без подхода").toLowerCase() === folder;
     const found = creatives.filter((c) => (!q || c.code.includes(q)) && (!face || c.face === face) && (!approach || c.approach === approach) && (!version || c.version === version) && folderOk(c.folder));
@@ -184,7 +175,6 @@ const getOptions: Tool = {
       folders: foldersView(creatives),
       more_creatives: Math.max(0, found.length - limit) || undefined,
       pixels: details?.pixels, pages: details?.pages,
-      keys: keys ? keyView(keys) : undefined,
       allowed: { geos: GEOS, actors: ACTORS, markers: MARKERS, funnels: FUNNEL_LANDERS, targets: TARGETS, ctas: CTAS },
     };
   },
@@ -255,26 +245,10 @@ const cancelAutoupload: Tool = {
   },
 };
 
-const setKey: Tool = {
-  name: "set_autoupload_key",
-  title: "Автозалив: каким ключом заливать",
-  description: "Сменить ключ (приложение Meta), которым заливает автозалив, на другой уже добавленный: ключи из «Интеграций» с правом ads_management или своё приложение автозалива (id app). Для того, когда у приложения кончился часовой лимит Meta — у залива ошибка «лимит запросов приложения»: смени ключ и продолжи залив resume_autoupload. Действует и на заливы, которые уже идут, со следующего прохода. Новый ключ добавляют только на странице. Список и активный — keys в get_autoupload_options.",
-  inputSchema: { type: "object", properties: { key: { type: "string", description: "id из keys (get_autoupload_options), app — приложение автозалива, или точное имя ключа." } }, required: ["key"], additionalProperties: false },
-  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false, title: "Автозалив: каким ключом заливать" },
-  async run({ me }, a) {
-    if (me.actor) throw new ToolError("Ключ автозалива меняет сам баер");
-    const want = str(a.key), keys = await uploadKeys(me.id);
-    const k = keys.find((x) => x.id === want) ?? keys.find((x) => x.name.toLowerCase() === want.toLowerCase());
-    if (!k) throw new ToolError(`Нет такого ключа. Есть: ${keys.map((x) => `${x.name} (${x.id})`).join(", ") || "ни одного"}`);
-    await setUploadKey(me.id, k.id).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
-    return { active: k.name, keys: keyView(await uploadKeys(me.id)) };
-  },
-};
-
 const resumeAutoupload: Tool = {
   name: "resume_autoupload",
   title: "Автозалив: продолжить упавший залив",
-  description: "Продолжить залив со статусом «Ошибка» с места, где он встал: созданное уже записано и второй раз не создаётся, крон продолжит в течение минуты. Для лимита приложения Meta — сначала смени ключ (set_autoupload_key). Ошибку в самой сборке (пиксель, страница, ссылка) так не исправить — нужен новый залив.",
+  description: "Продолжить залив со статусом «Ошибка» с места, где он встал: созданное уже записано и второй раз не создаётся, крон продолжит в течение минуты. Лимит приложения Meta — сначала смени активную прилку (set_active_meta_key); лимит кабинета (80000–80014) общий для всех прилок — продолжай, когда он отпустит. Ошибку в самой сборке (пиксель, страница, ссылка) так не исправить — нужен новый залив.",
   inputSchema: { type: "object", properties: { job_id: { type: "string", description: "job_id из get_autoupload_jobs." } }, required: ["job_id"], additionalProperties: false },
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true, title: "Автозалив: продолжить залив" },
   async run({ me }, a) {
@@ -321,4 +295,4 @@ const uploadUrl: Tool = {
   },
 };
 
-export const AUTOUPLOAD_TOOLS: Tool[] = [getOptions, previewAutoupload, launchAutoupload, getJobs, resumeAutoupload, cancelAutoupload, setKey, saveDraft, uploadUrl];
+export const AUTOUPLOAD_TOOLS: Tool[] = [getOptions, previewAutoupload, launchAutoupload, getJobs, resumeAutoupload, cancelAutoupload, saveDraft, uploadUrl];
