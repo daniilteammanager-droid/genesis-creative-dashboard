@@ -46,7 +46,8 @@ assert.deepEqual(budgetTarget(50, 100, null), { usd: 100 });
 assert.deepEqual(bidTarget(2.5, 3, null, "USD"), { amount: 3 });
 assert.deepEqual(bidTarget(2.5, null, -20, "USD"), { amount: 2 });
 assert.match((bidTarget(2.5, 6, null, "USD") as { error: string }).error, /вдвое: сейчас 2.5 USD, можно от 1.25 до 5/);
-assert.match((bidTarget(null, 3, null, "USD") as { error: string }).error, /нет ставки/);
+assert.deepEqual(bidTarget(null, 3, null, "USD"), { amount: 3 });                       // ставки нет — ставится суммой
+assert.match((bidTarget(null, null, 20, "USD") as { error: string }).error, /только суммой/);
 assert.match((bidTarget(2.5, -1, null, "USD") as { error: string }).error, /больше нуля/);
 assert.deepEqual(budgetTarget(50, null, 20), { usd: 60 });
 assert.deepEqual(budgetTarget(50, null, -50), { usd: 25 });

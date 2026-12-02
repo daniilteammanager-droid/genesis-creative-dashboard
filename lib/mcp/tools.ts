@@ -3,6 +3,7 @@ import { resolveScope } from "@/lib/warehouse/accounts";
 import { loadTrafficReport, oldTextsOf, textKey } from "@/lib/traffic-report/load";
 import { addCrm, dimValue, geoName, lifeKey, lifeMap, metricsOf, noCrm, REST, stageOf, testLimit, type Cell, type CellCrm, type Stage, type Sums } from "@/lib/traffic-report/build";
 import { loadReportTree, type TreeNode } from "@/lib/warehouse/reportTree";
+import { loadCampaignDays } from "@/lib/warehouse/campaignDays";
 import { loadCreativeDetail } from "@/lib/warehouse/creativeDetail";
 import type { Sums as DetailSums } from "@/lib/creatives/detail";
 import { loadCheck, type CheckGroup } from "@/lib/warehouse/check";
@@ -12,7 +13,7 @@ import { buyerCodeIn, parseCreativeCode, parseName } from "@/lib/creatives/code"
 import { ingestForUser } from "@/lib/warehouse/ingest";
 import { selectAll } from "@/lib/warehouse/read";
 import { normalize } from "@/lib/creatives/naming";
-import { mskDay, mskDaysAgo } from "@/lib/day";
+import { mskDay, mskDaysAgo, mskTime } from "@/lib/day";
 import type { Profile } from "@/lib/auth/types";
 import { ToolError, type ToolDef, type ServerInfo } from "./protocol";
 import { MANAGE_TOOLS } from "./manage";
@@ -113,6 +114,9 @@ const keyOf = ({ c, day }: Tagged, g: Group): string =>
   g === "total" ? "Итого" : g === "day" ? day : g === "buyer" ? c.buyer : g === "creative" ? c.creo
     : dimValue(c, g === "country" ? "geo" : g);
 const MAX_DAYS = 31;
+// Кабинет, где реклама крутится: остальные (DISABLED, CLOSED, UNSETTLED, MISSING) фильтр status=ACTIVE отсекает.
+const LIVE_CABINET = new Set(["ACTIVE", "IN_GRACE_PERIOD"]);
+const mskAt = (iso: string) => `${mskDay(new Date(iso))} ${mskTime(new Date(iso))} МСК`;
 // Этап крео, как столбец «Этап» в «Отчётах».
 const STAGES = ["test", "loser", "deps", "nospend"] as const;
 const STAGE_RU: Record<Stage, string> = { test: "На тесте", loser: "Лузер пока что", deps: "Есть депы", nospend: "Без спенда" };
@@ -232,7 +236,7 @@ const getStats: Tool = {
 const getCampaigns: Tool = {
   name: "get_campaigns",
   title: "Кампании, адсеты, объявления",
-  description: "Кампании, адсеты или объявления за период — как дерево Live Manager: id (у объявления и адсета — ещё id кампании и адсета), кабинет, статус доставки Meta (effective_status: ACTIVE, PAUSED, IN_PROCESS — на проверке, WITH_ISSUES — с проблемами и т. п.; обновляется раз в час, вживую — get_live_state), когда создан в Meta, спенд, клики, клики по ссылке, подписки, клики на ленде, диалоги, квалы A–E, депы, ревенью, ROMI и цены. Torro без расхода в периоде тоже попадает (депы со старого трафика). Фильтры кабинета, гео, лица; постранично (offset). data_as_of — когда склад последний раз обновлялся.",
+  description: "Кампании, адсеты или объявления за период — как дерево Live Manager: id (у объявления и адсета — ещё id кампании и адсета), кабинет, статус доставки Meta (effective_status: ACTIVE, PAUSED, IN_PROCESS — на проверке, WITH_ISSUES — с проблемами и т. п.; обновляется раз в час, вживую — get_live_state), когда создан в Meta, спенд, клики, клики по ссылке, подписки, клики на ленде, диалоги, квалы A–E, депы, ревенью, ROMI и цены. Torro без расхода в периоде тоже попадает (депы со старого трафика). Фильтры кабинета, гео, лица; постранично (offset). data_as_of — когда склад последний раз обновлялся. status_as_of — когда склад последний раз читал статус (раз в час; сразу после паузы — get_live_state). Кампании забаненных и пропавших кабинетов помечены account_status, фильтр status=ACTIVE их отсекает. created — день создания по Москве, у кампаний ещё first_spend — первый день спенда за всё время; days: true — у кампании цифры по дням периода (спенд, подписки, диалоги, депы, доход).",
   inputSchema: {
     type: "object",
     properties: {
@@ -245,6 +249,7 @@ const getCampaigns: Tool = {
       face: { type: "string", description: "Лицо из имени кампании: ROMAN или RICKY." },
       offset: { type: "integer", description: "Сколько строк пропустить — следующая страница (more_rows покажет, сколько ещё)." },
       limit: { type: "integer", description: "Сколько строк вернуть, 1–300. По умолчанию 50." },
+      days: { type: "boolean", description: "Только level=campaign: у кампании ещё и цифры по дням периода — спенд, подписки, диалоги, депы, доход (для правил «за последние N дней»)." },
     },
     additionalProperties: false,
   },
@@ -255,6 +260,10 @@ const getCampaigns: Tool = {
     const tree = await loadReportTree(me, since, until, buyer.id);
     const level = (["campaign", "adset", "ad"] as const).find((l) => l === str(a.level)) ?? "campaign";
     const cab = new Map(tree.cabinets.map((c) => [c.accountId, c.name]));
+    // Кабинет забанен, закрыт или пропал — кампания в нём не крутится, даже если её статус ACTIVE (Артём, 28.11.2026).
+    const cabStatus = new Map(tree.cabinets.map((c) => [c.accountId, c.status]));
+    const cabLive = (id: string | null | undefined) => { const st = id ? cabStatus.get(id) : null; return !st || LIVE_CABINET.has(st); };
+    if (a.days === true && str(a.level) && str(a.level) !== "campaign") throw new ToolError("days — только у кампаний (level=campaign)");
     type Row = { n: TreeNode; campaign?: TreeNode; adset?: TreeNode };
     const rows: Row[] = [];
     const walk = (n: TreeNode, campaign?: TreeNode, adset?: TreeNode) => {
@@ -269,7 +278,7 @@ const getCampaigns: Tool = {
     const hit = rows.filter((r) => {
       const { n } = r;
       return (!search || n.name.toLowerCase().includes(search) || n.id.includes(search)) &&
-        (!status || (n.lastStatus ?? "").toUpperCase() === status) &&
+        (!status || ((n.lastStatus ?? "").toUpperCase() === status && (status !== "ACTIVE" || cabLive(n.accountId)))) &&
         (!acc || (!!n.accountId && accountMatches(n.accountId, acc))) &&
         (!country || (n.countries ?? top(r).countries ?? []).includes(country)) &&
         (!face || (n.face ?? top(r).face ?? "") === face);
@@ -277,9 +286,11 @@ const getCampaigns: Tool = {
     const limit = limitOf(a.limit, 50, 300);
     const offset = Math.max(0, Number.isInteger(a.offset) ? (a.offset as number) : 0);
     const page = hit.slice(offset, offset + limit);
-    // Когда создан в Meta — из склада объектов (часовой прогон, миграция 061); нет — пусто.
-    const { data: made } = await warehouse().from("wh_entities").select("entity_id, created_time").in("entity_id", page.map((r) => r.n.id));
-    const created = new Map((made ?? []).map((e) => [e.entity_id as string, e.created_time as string | null]));
+    // Когда создан в Meta и когда читали статус — из склада объектов (часовой прогон, миграция 061); нет — пусто.
+    const { data: made } = await warehouse().from("wh_entities").select("entity_id, created_time, seen_at").in("entity_id", page.map((r) => r.n.id));
+    const ent = new Map((made ?? []).map((e) => [e.entity_id as string, e as { created_time: string | null; seen_at: string | null }]));
+    // У кампаний — первый день спенда и, по просьбе, цифры по дням: та же loadCampaignDays, что у автопаузы.
+    const daysOf = level === "campaign" ? new Map((await loadCampaignDays(me, page.map((r) => r.n.id), since, until)).map((c) => [c.id, c])) : null;
     const { userIds } = await resolveScope(warehouse(), me, buyer.id);
     return {
       period: { since, until }, scope: buyer.label, level,
@@ -287,16 +298,20 @@ const getCampaigns: Tool = {
       rows: page.map(({ n, campaign, adset }) => {
         const s: Sums = { spend: n.spend, impr: n.impressions, clicks: n.clicks, subs: n.subscribers ?? 0, dia: n.dialogs ?? 0, deps: n.depCount ?? 0, rev: n.depSum ?? 0 };
         const m = metrics(s);
-        const c = created.get(n.id);
+        const e = ent.get(n.id), cd = daysOf?.get(n.id), st = n.accountId ? cabStatus.get(n.accountId) : null;
         return {
           id: n.id, name: n.name, campaign: campaign?.name, campaign_id: campaign?.id, adset: adset?.name, adset_id: adset?.id,
           account_id: n.accountId, account_name: n.accountId ? cab.get(n.accountId) : undefined,
-          status: n.lastStatus ?? null, created: c ? c.slice(0, 10) : undefined, countries: n.countries, face: n.face ?? undefined,
+          status: n.lastStatus ?? null, status_as_of: e?.seen_at ? mskAt(e.seen_at) : undefined,
+          account_status: st && st !== "ACTIVE" ? st : undefined,
+          created: e?.created_time ? mskDay(new Date(e.created_time)) : undefined, first_spend: cd?.firstSpend ?? undefined,
+          countries: n.countries, face: n.face ?? undefined,
           spend: m.spend, impressions: n.impressions, clicks: n.clicks, link_clicks: n.linkClicks,
           subscribers: n.subscribers, lp_clicks: n.lpClicks ?? undefined, dialogs: n.dialogs,
           quals: n.quals ? { A: n.quals[0], B: n.quals[1], C: n.quals[2], D: n.quals[3], E: n.quals[4] } : undefined,
           deposits: n.depCount, revenue: r2(n.depSum),
           romi_pct: m.romi_pct, cost_per_sub: m.cost_per_sub, cost_per_dialog: m.cost_per_dialog, cost_per_dep: m.cost_per_dep,
+          days: a.days === true && cd ? cd.days.map((x) => ({ date: x.date, spend: r2(x.spend), subscribers: x.subs, dialogs: x.dialogs, deposits: x.deps, revenue: r2(x.revenue) })) : undefined,
         };
       }),
       offset: offset || undefined, more_rows: Math.max(0, hit.length - offset - limit) || undefined,

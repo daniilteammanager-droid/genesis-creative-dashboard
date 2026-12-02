@@ -180,13 +180,38 @@ export async function liveReach(me: Profile, items: Item[], since: string, until
   return out;
 }
 
-// bid — ставка (bid cap) адсета в валюте кабинета; только Meta: Dolphin ставку отсюда не меняет.
-export type Action = { kind: "status"; active: boolean } | { kind: "budget"; usd: number } | { kind: "bid"; amount: number };
+// bid — ставка (bid cap) в валюте кабинета, только Meta: Dolphin ставку отсюда не меняет. bids — адсет → ставка;
+// null — снять ставку (стратегия LOWEST_COST_WITHOUT_CAP). Объект — кампания (bids на её адсеты) или адсет.
+export type Action = { kind: "status"; active: boolean } | { kind: "budget"; usd: number } | { kind: "bid"; bids: Record<string, number> | null };
+
+const WITH_CAP = "LOWEST_COST_WITH_BID_CAP", NO_CAP = "LOWEST_COST_WITHOUT_CAP";
+// Где бюджет, там и стратегия ставок (Артём, 28.11.2026). Бюджет на кампании (CBO) — один запрос на кампанию: bid_strategy и
+// adset_bid_amounts {адсет: центы}; по отдельности кампания и адсет у Meta падают (подкоды 1885742 / 1885924). Бюджет на
+// адсетах (ABO) — стратегия и bid_amount у каждого адсета. Где бюджет — спрашиваем у Meta перед записью.
+async function setBid(token: string, currency: string, it: Item, bids: Record<string, number> | null): Promise<void> {
+  if (it.level === "ad") throw new Error("Ставка — у кампании или адсета, не у объявления");
+  const minor = (m: Record<string, number>) => JSON.stringify(Object.fromEntries(Object.entries(m).map(([id, v]) => [id, toMinor(v, currency)])));
+  const node = await graph<{ daily_budget?: string; lifetime_budget?: string; campaign_id?: string }>(token, it.id,
+    { fields: it.level === "adset" ? "daily_budget,lifetime_budget,campaign_id" : "daily_budget,lifetime_budget" });
+  const ownBudget = Number(node.daily_budget ?? 0) > 0 || Number(node.lifetime_budget ?? 0) > 0;
+  if (it.level === "campaign" && ownBudget) {
+    await graph(token, it.id, bids ? { bid_strategy: WITH_CAP, adset_bid_amounts: minor(bids) } : { bid_strategy: NO_CAP }, "POST");
+  } else if (it.level === "campaign") {
+    const adsets = bids ? Object.keys(bids) : (await graph<{ data: { id: string }[] }>(token, `${it.id}/adsets`, { fields: "id", limit: "200" })).data.map((a) => a.id);
+    for (const id of adsets) await graph(token, id, bids ? { bid_strategy: WITH_CAP, bid_amount: String(toMinor(bids[id], currency)) } : { bid_strategy: NO_CAP }, "POST");
+  } else if (ownBudget) {
+    await graph(token, it.id, bids ? { bid_strategy: WITH_CAP, bid_amount: String(toMinor(bids[it.id], currency)) } : { bid_strategy: NO_CAP }, "POST");
+  } else {
+    if (!bids) throw new Error("Бюджет на кампании — ставку снимают у кампании целиком: дай id кампании");
+    if (!node.campaign_id) throw new Error("Meta не отдала кампанию адсета");
+    await graph(token, node.campaign_id, { bid_strategy: WITH_CAP, adset_bid_amounts: minor({ [it.id]: bids[it.id] }) }, "POST");
+  }
+}
 
 // Применить к выбранным. Ответ — по строке: получилось или почему нет.
 export async function applyLive(me: Profile, items: Item[], action: Action): Promise<{ id: string; ok: boolean; error?: string }[]> {
   if (action.kind === "budget" && !(action.usd > 0)) throw new Error("Бюджет должен быть больше нуля");
-  if (action.kind === "bid" && !(action.amount > 0)) throw new Error("Ставка должна быть больше нуля");
+  if (action.kind === "bid" && action.bids && Object.values(action.bids).some((v) => !(v > 0))) throw new Error("Ставка должна быть больше нуля");
   const own = await owners([...new Set(items.map((i) => i.accountId))]);
   const out: { id: string; ok: boolean; error?: string }[] = [];
   for (const [accountId, list] of byAccount(items)) {
@@ -199,14 +224,11 @@ export async function applyLive(me: Profile, items: Item[], action: Action): Pro
     for (const it of list) {
       try {
         if (action.kind === "budget" && it.level === "ad") throw new Error("У объявления нет своего бюджета");
-        if (action.kind === "bid" && it.level !== "adset") throw new Error("Ставка (bid cap) — у адсета: дай id адсетов");
         if (w.kind === "meta") {
-          const params: Record<string, string> = action.kind === "status"
+          if (action.kind === "bid") await setBid(w.token, w.currency, it, action.bids);
+          else await graph(w.token, it.id, action.kind === "status"
             ? { status: action.active ? "ACTIVE" : "PAUSED" }
-            : action.kind === "bid"
-              ? { bid_amount: String(toMinor(action.amount, w.currency)) }
-              : { daily_budget: String(Math.round((action.usd / (await usdRate(w.currency, mskDay()))) * 100)) };
-          await graph(w.token, it.id, params, "POST");
+            : { daily_budget: String(Math.round((action.usd / (await usdRate(w.currency, mskDay()))) * 100)) }, "POST");
         } else {
           if (action.kind === "bid") throw new Error("Ставку кабинета Dolphin меняют в самом Dolphin");
           const raw = (await dolphinList(w.token, it.level)).find((o) => fbIdOf(it.level, o) === it.id);
@@ -238,15 +260,16 @@ export async function logJunior(seat: Profile, items: Item[], action: Action, re
   const { data } = await db.from("wh_entities").select("entity_id, name").in("entity_id", items.map((i) => i.id));
   const name = new Map((data ?? []).map((r) => [r.entity_id as string, (r.name as string | null) ?? (r.entity_id as string)]));
   const res = new Map(results.map((r) => [r.id, r]));
-  const act = action.kind === "budget" ? "budget" : action.kind === "bid" ? "bid" : action.active ? "activate" : "pause";
-  const after = action.kind === "budget" ? { budget: action.usd } : action.kind === "bid" ? { bid: action.amount } : { status: action.active ? "ACTIVE" : "PAUSED" };
+  const act = action.kind === "budget" ? "budget" : action.kind === "bid" ? (action.bids ? "bid" : "nobid") : action.active ? "activate" : "pause";
+  const after = action.kind === "budget" ? { budget: action.usd } : action.kind === "bid" ? { bids: action.bids } : { status: action.active ? "ACTIVE" : "PAUSED" };
   await db.from("mcp_changes").insert(items.map((i) => ({
     user_id: by.id, token_id: null, entity_id: i.id, level: i.level, account_id: i.accountId, name: name.get(i.id) ?? i.id,
     action: act, before: null, after, ok: res.get(i.id)?.ok ?? false, error: res.get(i.id)?.error?.slice(0, 500) ?? null,
   })));
   const done = items.filter((i) => res.get(i.id)?.ok);
   if (!done.length) return;
-  const what = action.kind === "budget" ? `дневной бюджет $${action.usd}` : action.kind === "bid" ? `ставка ${action.amount}` : action.active ? "запуск" : "пауза";
+  const what = action.kind === "budget" ? `дневной бюджет $${action.usd}`
+    : action.kind === "bid" ? (action.bids ? `ставка ${Object.values(action.bids)[0]}` : "ставка снята") : action.active ? "запуск" : "пауза";
   const lines = done.slice(0, 20).map((i) => `• ${escapeHtml(name.get(i.id) ?? i.id)}`);
   if (done.length > 20) lines.push(`…и ещё ${done.length - 20}`);
   await notify(seat.id, "junior_changes", `👤 <b>${escapeHtml(by.name || by.email)}</b> в Live Manager: ${what}\n${lines.join("\n")}`);
