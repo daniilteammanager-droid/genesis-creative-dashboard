@@ -211,7 +211,7 @@ const launchAutoupload: Tool = {
     const twin = repeatOf((recent ?? []) as { plan: Plan; created_at: string; status: string }[], plan);
     if (twin) throw new ToolError(`Этот залив уже запущен в ${at(twin.created_at)} — статус в get_autoupload_jobs. Повторить те же кампании — только на странице «Автозалив».`);
     const id = await createJob(me.id, plan, selfOf(me).id);
-    return { job_id: id, summary: plan.summary, paused: plan.paused, note: "Залив в очереди: начнётся в течение минуты. Ход — get_autoupload_jobs." };
+    return { job_id: id, summary: plan.summary, paused: plan.paused, note: "Залив в очереди: начнётся в течение минуты, а если идёт другой залив — после него. Ход — get_autoupload_jobs." };
   },
 };
 
@@ -248,12 +248,12 @@ const cancelAutoupload: Tool = {
 const resumeAutoupload: Tool = {
   name: "resume_autoupload",
   title: "Автозалив: продолжить упавший залив",
-  description: "Продолжить залив со статусом «Ошибка» с места, где он встал: созданное уже записано и второй раз не создаётся, крон продолжит в течение минуты. Лимит приложения Meta — сначала смени активную прилку (set_active_meta_key); лимит кабинета (80000–80014) общий для всех прилок — продолжай, когда он отпустит. Ошибку в самой сборке (пиксель, страница, ссылка) так не исправить — нужен новый залив.",
+  description: "Продолжить залив со статусом «Ошибка» с места, где он встал: созданное уже записано и второй раз не создаётся, крон продолжит в течение минуты. Лимит приложения Meta — сначала смени активную прилку (set_active_meta_key); лимит кабинета (80000–80014) залив ждёт сам, для него этот инструмент не нужен. Ошибку в самой сборке (пиксель, страница, ссылка) так не исправить — нужен новый залив.",
   inputSchema: { type: "object", properties: { job_id: { type: "string", description: "job_id из get_autoupload_jobs." } }, required: ["job_id"], additionalProperties: false },
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true, title: "Автозалив: продолжить залив" },
   async run({ me }, a) {
     await resumeJob(me.id, str(a.job_id)).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
-    return { resumed: true, note: "Крон продолжит залив в течение минуты; ход — get_autoupload_jobs." };
+    return { resumed: true, note: "Крон продолжит залив в течение минуты, а если идёт другой залив — после него; ход — get_autoupload_jobs." };
   },
 };
 

@@ -3,8 +3,8 @@ import { uploadCred } from "./key";
 import { proofFor } from "@/lib/meta/proof";
 import { usdRate } from "@/lib/fx";
 import { mskDay } from "@/lib/day";
-import { originalKey, publicUrl } from "@/lib/uniq/source";
-import { zonedToUtc, type Plan, type PlanCampaign } from "./plan";
+import { originalKey, publicUrl, sameVideoFiles } from "@/lib/uniq/source";
+import { codeBase, zonedToUtc, type Plan, type PlanCampaign } from "./plan";
 
 // Автозалив (Decision 081, 087): собранный план → кампании, адсеты и объявления в Meta.
 // Шаги — как у Артёма (meta-launch.cjs): кампания OUTCOME_LEADS (CBO, или ABO — бюджет на адсетах), адсет на
@@ -18,13 +18,17 @@ import { zonedToUtc, type Plan, type PlanCampaign } from "./plan";
 // Range, каждый кусок — короткий запрос, место загрузки записано в задании. Раньше
 // Meta сама тянула файл по ссылке одним запросом, и большой оригинал упирался в
 // таймаут («The operation was aborted due to timeout», 28.10.2026).
+//
+// Лимит запросов к кабинету (Артём, 03.12.2026): ролик грузится в кабинет один раз — под все гео и все заливы, кабинеты
+// заливаются по одному, а упёршийся в лимит (80004) ждёт 45 минут, пока идут остальные. Очередь заливов — jobs.ts.
 
 const GRAPH = "https://graph.facebook.com/v26.0";
 const INT_TERMS = ["forex", "trading", "investment"];
 
 // upload — видео ещё грузится кусками: сессия Meta, откуда берём (ключ R2), докуда дошли.
 type Upload = { session: string; src: string; offset: number; end: number; size: number };
-type Media = { type: "video" | "image"; id: string; imageUrl?: string; ready: boolean; upload?: Upload };
+// since — с какого момента ждём, пока Meta его обработает.
+type Media = { type: "video" | "image"; id: string; imageUrl?: string; ready: boolean; upload?: Upload; since?: number };
 // tried — запрос на создание уже уходил: ответа могло не дойти, а объект создаться.
 // Перед повтором ищем его по имени у родителя (как createChildWithRetry у Артёма).
 interface AdState { id?: string; creativeId?: string; tried?: boolean }
@@ -36,6 +40,8 @@ export interface JobState {
   accounts: Record<string, { currency: string; timezone: string }>;
   instagram?: Record<string, string | null>; // страница → её Instagram
   retries?: number;                 // подряд временных сбоев Meta
+  listed?: Record<string, boolean>; // кабинеты, чьи видео уже просмотрены
+  blocked?: Record<string, string>; // кабинет → до какого времени не трогаем: кончился лимит запросов к нему
 }
 export interface Job {
   id: string; user_id: string; plan: Plan; status: string; state: JobState | null;
@@ -44,7 +50,7 @@ export interface Job {
 
 // Временный сбой Meta (is_transient, коды 1, 2) — задание не падает, продолжит следующий проход.
 // Таймаут и обрыв сети — тоже временные: объект мог создаться, перед повтором его ищут по имени.
-export class MetaError extends Error { constructor(msg: string, public transient = false) { super(msg); } }
+export class MetaError extends Error { constructor(msg: string, public transient = false, public accountLimit = false) { super(msg); } }
 async function call(url: string, init: RequestInit, ms: number): Promise<Response> {
   try {
     return await fetch(url, { ...init, signal: AbortSignal.timeout(ms) });
@@ -73,9 +79,10 @@ async function answer<T>(res: Response): Promise<T> {
     const code = Number(j.error?.code);
     const transient = Boolean(j.error?.is_transient) || [1, 2].includes(code) || res.status >= 500;
     // Лимит запросов: приложения (4, 17, 32, 613) — помогает другая прилка; кабинета (80000–80014) — общий для всех прилок
-    // (Артём, 28.11.2026), помогает только подождать. Модель по метке решает: сменить прилку или ждать и продолжить.
-    const limit = code >= 80000 && code <= 80014 ? "лимит запросов к кабинету" : [4, 17, 32, 613].includes(code) ? "лимит запросов приложения" : "";
-    throw new MetaError(`Meta${limit ? ` (${limit}, код ${code})` : ""}: ${j.error?.error_user_msg || j.error?.message || `HTTP ${res.status}`}`, transient);
+    // (Артём, 28.11.2026), помогает только подождать — залив ждёт сам (advance).
+    const accountLimit = code >= 80000 && code <= 80014;
+    const limit = accountLimit ? "лимит запросов к кабинету" : [4, 17, 32, 613].includes(code) ? "лимит запросов приложения" : "";
+    throw new MetaError(`Meta${limit ? ` (${limit}, код ${code})` : ""}: ${j.error?.error_user_msg || j.error?.message || `HTTP ${res.status}`}`, transient, accountLimit);
   }
   return j;
 }
@@ -112,13 +119,41 @@ async function targeting(token: string, a: PlanCampaign["adsets"][number]) {
   return t;
 }
 
-// Видео с этим именем уже в кабинете (прошлый залив, оборванная загрузка) — берём его, как
-// findAccountMediaByName у Артёма, а не грузим второй раз.
-async function videoByTitle(token: string, accountId: string, title: string): Promise<string | null> {
-  const r = await graph<{ data?: { id: string; title?: string; status?: { video_status?: string } }[] }>(
-    token, `act_${accountId}/advideos`, { fields: "id,title,status", limit: "200" });
-  const hit = (r.data ?? []).find((v) => v.title === title && !/error|fail|deleted/i.test(String(v.status?.video_status ?? "")));
-  return hit?.id ?? null;
+export const fileName = (key: string) => (key.split("/").pop() ?? key).replace(/\.[^.]+$/, "").toLowerCase();
+
+// Какое видео кабинета — этот файл: titles — «заголовок → id». Загруженное дашбордом названо именем файла, а до 04.12.2026 —
+// именем объявления с гео кампании (файл …-es-es лежит как …-es-pe), поэтому подходит и тот же код с другим хвостом гео.
+export function pickVideo(key: string, titles: Map<string, string>): { id: string; exact: boolean } | null {
+  const name = fileName(key), id = titles.get(name);
+  if (id) return { id, exact: true };
+  for (const [title, near] of titles) if (codeBase(title) === codeBase(name)) return { id: near, exact: false };
+  return null;
+}
+
+// Перед загрузкой — что уже лежит в кабинете обработанным (прошлые заливы, другие части, руками): берём его id, а не грузим
+// второй раз. Список кабинета читается один раз за залив.
+async function adoptVideos(token: string, accountId: string, keys: string[], state: JobState): Promise<void> {
+  const listed = (state.listed ??= {});
+  if (listed[accountId]) return;
+  const need = [...new Set(keys)].filter((k) => !state.media[`${accountId}|${k}`]);
+  const titles = new Map<string, string>();
+  let after: string | undefined;
+  for (let page = 0; need.length && page < 10; page++) {
+    const r = await graph<{ data?: { id: string; title?: string; status?: { video_status?: string } }[]; paging?: { next?: string; cursors?: { after?: string } } }>(
+      token, `act_${accountId}/advideos`, { fields: "id,title,status", limit: "200", ...(after ? { after } : {}) });
+    for (const v of r.data ?? []) {
+      const t = v.title?.toLowerCase();
+      if (t && !titles.has(t) && /ready|complete|published/i.test(String(v.status?.video_status ?? ""))) titles.set(t, v.id);
+    }
+    after = r.paging?.next ? r.paging.cursors?.after : undefined;
+    if (!after) break;
+  }
+  for (const key of need) {
+    const hit = pickVideo(key, titles);
+    // В Медиатеке под тем же кодом бывают разные ролики — тогда чужой хвост гео не подходит.
+    if (hit && (hit.exact || (await sameVideoFiles(key, codeBase).catch(() => false)))) state.media[`${accountId}|${key}`] = { type: "video", id: hit.id, ready: false };
+  }
+  listed[accountId] = true;
 }
 
 const CHUNK = 8 * 1024 * 1024;   // если Meta не назвала границу куска сама
@@ -129,10 +164,6 @@ export async function ensureMedia(token: string, accountId: string, key: string,
   deadline: number, say: (s: string) => PromiseLike<unknown>): Promise<Media | null> {
   const k = `${accountId}|${key}`;
   let m = state.media[k];
-  if (!m && kind === "video") {
-    const found = await videoByTitle(token, accountId, name);
-    if (found) m = state.media[k] = { type: "video", id: found, ready: false };
-  }
   if (!m) {
     const src = await originalKey(key);
     if (kind === "video") {
@@ -175,21 +206,28 @@ export async function ensureMedia(token: string, accountId: string, key: string,
     // видео при этом есть, идём дальше; нет видео — ошибка как есть.
     await graph(token, `act_${accountId}/advideos`, { upload_phase: "finish", upload_session_id: u.session, title: name }, "POST").catch(async (e) => {
       const v = await graph<{ id?: string }>(token, m.id, { fields: "id" }).catch(() => null);
-      if (!v?.id || (e instanceof MetaError && e.transient)) throw e;
+      if (!v?.id || (e instanceof MetaError && (e.transient || e.accountLimit))) throw e;
     });
     delete m.upload;
   }
   if (m.type === "video" && !m.ready) {
+    // Очередь стоит за этим заливом: зависшее в Meta видео не держит её вечно. resume_autoupload загрузит его заново.
+    const media = m;
+    const wait = () => {
+      if (Date.now() - (media.since ??= Date.now()) < 30 * 60_000) return null;
+      delete state.media[k];
+      throw new Error(`Meta обрабатывает видео ${name} дольше 30 минут. Залив можно продолжить через AI-доступ — видео загрузится заново`);
+    };
     const v = await graph<{ status?: { video_status?: string } }>(token, m.id, { fields: "status" });
     const st = String(v.status?.video_status ?? "").toLowerCase();
     if (/error|fail/.test(st)) throw new Error(`Meta не обработала видео ${name}`);
-    if (!/ready|complete|published/.test(st)) return null;
+    if (!/ready|complete|published/.test(st)) return wait();
     // Миниатюра — как videoThumbnailUrl у Артёма: /thumbnails, а нет или ошибка — поле picture
     // видео. Иначе готовое видео без миниатюры ждало бы вечно.
     const t = await graph<{ data?: { uri?: string; is_preferred?: boolean }[] }>(token, `${m.id}/thumbnails`, { fields: "uri,is_preferred" }).catch(() => ({ data: [] }));
     const pic = async () => (await graph<{ picture?: string }>(token, m.id, { fields: "picture" }).catch(() => ({ picture: undefined }))).picture;
     const uri = (t.data ?? []).find((x) => x.is_preferred)?.uri ?? t.data?.[0]?.uri ?? (await pic());
-    if (!uri) return null;
+    if (!uri) return wait();
     m.imageUrl = uri;
     m.ready = true;
   }
@@ -234,45 +272,90 @@ function storySpec(c: PlanCampaign, text: Plan["text"], m: Media, instagram: str
   return spec;
 }
 
-// Один проход. Возвращает true, когда всё создано.
+// Кабинеты, где создано ещё не всё.
+export function accountsLeft(plan: Plan, state: JobState | null): string[] {
+  return [...new Set(plan.campaigns.flatMap((c, ci) => {
+    const cs = state?.created[ci];
+    const done = cs?.id && c.adsets.every((a, ai) => a.ads.every((_, di) => cs.adsets[ai]?.ads[di]?.id));
+    return done ? [] : [c.accountId];
+  }))];
+}
+const LIMIT_WAIT_MS = 45 * 60_000;
+export const isBlocked = (blocked: Record<string, string> | undefined, accountId: string, now = Date.now()) => Date.parse(blocked?.[accountId] ?? "") > now;
+
+// Один проход: кабинеты по одному, следующий — когда в этом создано всё. Возвращает true, когда создано всё везде.
 export async function advance(job: Job, deadline: number): Promise<boolean> {
   const token = await writerToken(job.user_id);
   const plan = job.plan;
   const state: JobState = (job.state ??= { created: [], media: {}, accounts: {} });
   state.instagram ??= {};
-  const status = plan.paused ? "PAUSED" : "ACTIVE";
+  // Кабинеты идут не по порядку кампаний — места под все сразу, без дыр в списке.
+  plan.campaigns.forEach((_, ci) => { state.created[ci] ??= { adsets: [] }; });
   // Шаг сделан — счётчик временных сбоев с нуля: «3 подряд» — это 3 без продвижения.
   const stage = (s: string) => { state.retries = 0; return save(job.id, { stage: s, state }); };
 
-  // Кабинеты: живы, валюта и часовой пояс (для бюджета и времени запуска).
-  for (const accountId of [...new Set(plan.campaigns.map((c) => c.accountId))]) {
-    if (state.accounts[accountId]) continue;
-    const a = await graph<{ account_status?: number; disable_reason?: number; currency?: string; timezone_name?: string }>(
-      token, `act_${accountId}`, { fields: "account_status,disable_reason,currency,timezone_name" });
-    if (a.account_status !== 1 || (a.disable_reason ?? 0) !== 0) throw new Error(`CAB${accountId.slice(-4)} недоступен для автозалива: статус ${a.account_status}${a.disable_reason ? `, ограничение ${a.disable_reason}` : ""}`);
-    const px = await graph<{ data?: { id: string }[] }>(token, `act_${accountId}/adspixels`, { fields: "id", limit: "200" });
-    const pixel = plan.campaigns.find((c) => c.accountId === accountId)!.pixelId;
-    if (!(px.data ?? []).some((x) => x.id === pixel)) throw new Error(`Пиксель ${pixel} не подключён к CAB${accountId.slice(-4)}`);
-    state.accounts[accountId] = { currency: a.currency ?? "USD", timezone: a.timezone_name ?? "Europe/Moscow" };
+  // Лимит запросов к кабинету общий для всех прилок: он ждёт 45 минут, а мы идём в следующий. Созданное записано в state.
+  const unlessLimited = async (accountId: string, step: () => Promise<boolean>) => {
+    if (isBlocked(state.blocked, accountId)) return true;
+    try { return await step(); } catch (e) {
+      if (!(e instanceof MetaError && e.accountLimit)) throw e;
+      (state.blocked ??= {})[accountId] = new Date(Date.now() + LIMIT_WAIT_MS).toISOString();
+      return true;
+    }
+  };
+  const todo = accountsLeft(plan, state);
+  // Все кабинеты живы — до создания первой кампании.
+  for (const id of todo) await unlessLimited(id, () => checkAccount(token, plan, state, id));
+  for (const id of todo) if (!(await unlessLimited(id, () => fillAccount(token, plan, state, id, deadline, stage)))) return false;
+  const left = accountsLeft(plan, state);
+  if (left.length) {
+    const at = (id: string) => new Date(state.blocked![id]).toLocaleTimeString("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit" });
+    const cab = (id: string) => plan.campaigns.find((c) => c.accountId === id)!.cab;
+    await stage(`Лимит запросов к кабинету: ${left.map((id) => `${cab(id)} — продолжу сам после ${at(id)} МСК`).join(", ")}`);
+    return false;
   }
+  state.retries = 0;
+  await save(job.id, { state, stage: plan.paused ? "Создано на паузе" : "Создано и запущено" });
+  return true;
+}
+
+// Кабинет жив, пиксель в нём есть; валюта и часовой пояс — для бюджета и времени запуска.
+async function checkAccount(token: string, plan: Plan, state: JobState, accountId: string): Promise<boolean> {
+  if (state.accounts[accountId]) return true;
+  const a = await graph<{ account_status?: number; disable_reason?: number; currency?: string; timezone_name?: string }>(
+    token, `act_${accountId}`, { fields: "account_status,disable_reason,currency,timezone_name" });
+  if (a.account_status !== 1 || (a.disable_reason ?? 0) !== 0) throw new Error(`CAB${accountId.slice(-4)} недоступен для автозалива: статус ${a.account_status}${a.disable_reason ? `, ограничение ${a.disable_reason}` : ""}`);
+  const px = await graph<{ data?: { id: string }[] }>(token, `act_${accountId}/adspixels`, { fields: "id", limit: "200" });
+  const pixel = plan.campaigns.find((c) => c.accountId === accountId)!.pixelId;
+  if (!(px.data ?? []).some((x) => x.id === pixel)) throw new Error(`Пиксель ${pixel} не подключён к CAB${accountId.slice(-4)}`);
+  state.accounts[accountId] = { currency: a.currency ?? "USD", timezone: a.timezone_name ?? "Europe/Moscow" };
+  return true;
+}
+
+// Один кабинет: видео, потом кампании. false — не успели или ждём Meta, дальше следующий проход.
+async function fillAccount(token: string, plan: Plan, state: JobState, accountId: string, deadline: number, stage: (s: string) => PromiseLike<unknown>): Promise<boolean> {
+  const status = plan.paused ? "PAUSED" : "ACTIVE";
+  const mine = plan.campaigns.filter((c) => c.accountId === accountId);
   // Instagram страницы — в объявление, как у Артёма. Нет — только Facebook.
-  for (const pageId of [...new Set(plan.campaigns.map((c) => c.pageId))]) {
-    if (pageId in state.instagram) continue;
+  for (const pageId of [...new Set(mine.map((c) => c.pageId))]) {
+    if (pageId in state.instagram!) continue;
     const pg = await graph<{ instagram_business_account?: { id: string } }>(token, pageId, { fields: "instagram_business_account" }).catch(() => ({}) as { instagram_business_account?: { id: string } });
-    state.instagram[pageId] = pg.instagram_business_account?.id ?? null;
+    state.instagram![pageId] = pg.instagram_business_account?.id ?? null;
   }
 
-  // Все видео — в Meta сразу: обрабатываются параллельно, пока создаются кампании.
+  // Все видео кабинета — в Meta сразу: обрабатываются параллельно, пока создаются кампании.
+  await adoptVideos(token, accountId, mine.flatMap((c) => c.adsets.flatMap((a) => a.ads.filter((ad) => ad.kind === "video").map((ad) => ad.key))), state);
   let waiting = 0;
-  for (const c of plan.campaigns) for (const a of c.adsets) for (const ad of a.ads) {
+  for (const c of mine) for (const a of c.adsets) for (const ad of a.ads) {
     if (Date.now() > deadline) { await stage("Загружаю креативы в кабинет…"); return false; }
-    if (!(await ensureMedia(token, c.accountId, ad.key, ad.kind, ad.name, state, deadline, stage))) waiting++;
+    if (!(await ensureMedia(token, c.accountId, ad.key, ad.kind, fileName(ad.key), state, deadline, stage))) waiting++;
   }
   await stage(waiting ? `Meta обрабатывает видео: ${waiting}` : "Создаю кампании");
 
   for (let ci = 0; ci < plan.campaigns.length; ci++) {
     const c = plan.campaigns[ci], acc = state.accounts[c.accountId];
-    const cs = (state.created[ci] ??= { adsets: [] });
+    if (c.accountId !== accountId) continue;
+    const cs = state.created[ci];
     const rate = await usdRate(acc.currency, mskDay());
     // Bid cap — у Артёма стратегия на кампании и адсете, сумма — на адсете.
     const bidStrategy = c.bidCapUsd !== null ? "LOWEST_COST_WITH_BID_CAP" : "LOWEST_COST_WITHOUT_CAP";
@@ -317,11 +400,11 @@ export async function advance(job: Job, deadline: number): Promise<boolean> {
         const ds = (as.ads[di] ??= {});
         if (ds.id) continue;
         if (Date.now() > deadline) return false;
-        const m = await ensureMedia(token, c.accountId, ad.key, ad.kind, ad.name, state, deadline, stage);
+        const m = await ensureMedia(token, c.accountId, ad.key, ad.kind, fileName(ad.key), state, deadline, stage);
         if (!m) { await stage(`Жду, пока Meta обработает видео ${ad.name}`); return false; }
         if (!ds.creativeId) {
           const cr = await graph<{ id: string }>(token, `act_${c.accountId}/adcreatives`, {
-            name: ad.name, object_story_spec: storySpec(c, plan.text, m, state.instagram[c.pageId] ?? null), contextual_multi_ads: { enroll_status: "OPT_OUT" },
+            name: ad.name, object_story_spec: storySpec(c, plan.text, m, state.instagram![c.pageId] ?? null), contextual_multi_ads: { enroll_status: "OPT_OUT" },
           }, "POST");
           ds.creativeId = cr.id;
         }
@@ -336,8 +419,6 @@ export async function advance(job: Job, deadline: number): Promise<boolean> {
       }
     }
   }
-  state.retries = 0;
-  await save(job.id, { state, stage: plan.paused ? "Создано на паузе" : "Создано и запущено" });
   return true;
 }
 

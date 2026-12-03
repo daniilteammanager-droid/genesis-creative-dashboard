@@ -83,17 +83,20 @@ export function cabCode(a: AccountInfo): string {
   return found ? `CAB${found[1]}` : `CAB${a.id.slice(-4)}`;
 }
 
+const rawCode = (code: string) => clean(code).toLowerCase().replace(/\.[^.]+$/, "");
+// Код без хвоста гео: «vid-storytell-t31-v1-b2-es-ar» → «vid-storytell-t31-v1-b2-es». Старые имена (videoM2FXtoro) — как есть.
+export function codeBase(code: string): string {
+  const raw = rawCode(code), m = CODE_RE.exec(raw);
+  return !m ? raw : m[4] ? raw.slice(0, -3) : raw.replace(/-$/, "");
+}
 // Код креатива под гео кампании: «vid-storytell-t31-v1-b2-es-ar» → «…-es-mx» для MEX.
 export function codeForGeo(code: string, geo: string): string {
-  const raw = clean(code).toLowerCase().replace(/\.[^.]+$/, "");
+  const raw = rawCode(code);
   const iso = COUNTRY_ISO[geo];
   if (!iso) throw new Error(`Неизвестное GEO ${geo}`);
-  const m = CODE_RE.exec(raw);
   // Старые имена (videoM2FXtoro) — как есть: гео пересобирать не из чего. У Артёма их
   // не пускало; у нас ими льют до сих пор (Decision 036).
-  if (!m) return raw;
-  const base = m[4] ? raw.slice(0, -3) : raw.replace(/-$/, "");
-  return `${base}-${iso.toLowerCase()}`;
+  return CODE_RE.test(raw) ? `${codeBase(raw)}-${iso.toLowerCase()}` : raw;
 }
 
 const TRACKING = new Set(["b", "pixel", "campaign_id", "adset_id", "ad_id", "campaign_name", "adset_name", "ad_name", "placement", "site_source_name"]);

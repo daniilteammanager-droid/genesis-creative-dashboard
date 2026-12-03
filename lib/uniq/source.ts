@@ -95,3 +95,13 @@ export async function originalKey(key: string): Promise<string> {
   }
   return key;
 }
+
+// Файлы рядом с тем же кодом, но другим хвостом гео (…-es-ar и …-es-pe) — один ролик? Да, если размер одинаковый: копии под гео
+// байт в байт. Разный — это разные ролики. codeOf — код без хвоста гео.
+export async function sameVideoFiles(key: string, codeOf: (name: string) => string): Promise<boolean> {
+  const dir = key.slice(0, key.lastIndexOf("/") + 1), file = key.slice(dir.length);
+  const base = codeOf(file);
+  const r = await s3.send(new ListObjectsV2Command({ Bucket: BUCKET(), Prefix: dir + file.slice(0, base.length) }));
+  const sizes = (r.Contents ?? []).filter((o) => VIDEO.test(o.Key ?? "") && codeOf((o.Key ?? "").slice(dir.length)) === base).map((o) => o.Size);
+  return new Set(sizes).size <= 1;
+}

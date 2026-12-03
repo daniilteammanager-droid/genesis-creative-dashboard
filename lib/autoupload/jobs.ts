@@ -1,5 +1,5 @@
 import { warehouse } from "@/lib/warehouse/read";
-import { advance, cancelCreated, MetaError, type Job } from "./launch";
+import { accountsLeft, advance, cancelCreated, isBlocked, MetaError, type Job, type JobState } from "./launch";
 import { buildPlan, type Plan, type PlanInput } from "./plan";
 import { myAccounts, myCreatives, stemOf } from "./options";
 import { getConnection } from "@/lib/connections/store";
@@ -7,6 +7,8 @@ import type { Profile } from "@/lib/auth/types";
 
 // Очередь автозалива (Decision 081). Проход берёт задание арендой: пока аренда не
 // истекла, второй проход его не тронет — иначе одна кампания создалась бы дважды.
+// Заливы одного человека идут по одному, по порядку (Артём, 03.12.2026: шесть частей шли разом через одну прилку и
+// упёрлись в лимит кабинета). Кабинет, который ждёт лимита, очередь не держит — идёт следующий залив.
 
 const db = () => warehouse();
 const LEASE_MS = 290_000;
@@ -50,9 +52,27 @@ async function lease(id: string): Promise<Job | null> {
   return data as Job | null;
 }
 
-export async function runJob(id: string, budgetMs = 240_000): Promise<void> {
+// Какой залив человека продолжать: open — его незаконченные, старые первыми. null — один уже идёт или все ждут лимита.
+// blocked — кабинеты, которые ждут лимита, по всем его заливам сразу: соседняя часть в тот же кабинет тоже ждёт.
+export type OpenJob = Pick<Job, "id" | "plan" | "state"> & { lease_until: string | null };
+export function nextJob(open: OpenJob[], now = Date.now()): { id: string; blocked: Record<string, string> } | null {
+  if (open.some((j) => Date.parse(j.lease_until ?? "") > now)) return null;
+  const blocked: Record<string, string> = {};
+  for (const j of open) for (const [acc, until] of Object.entries(j.state?.blocked ?? {})) if (until > (blocked[acc] ?? "")) blocked[acc] = until;
+  const job = open.find((j) => { const left = accountsLeft(j.plan, j.state); return !left.length || left.some((acc) => !isBlocked(blocked, acc, now)); });
+  return job ? { id: job.id, blocked } : null;
+}
+
+export async function runNext(userId: string, budgetMs = 240_000): Promise<void> {
+  const { data } = await db().from("autoupload_jobs").select("id, plan, state, lease_until").eq("user_id", userId).eq("status", "creating").order("created_at");
+  const next = nextJob((data ?? []) as OpenJob[]);
+  if (next) await runJob(next.id, next.blocked, budgetMs);
+}
+
+async function runJob(id: string, blocked: Record<string, string>, budgetMs: number): Promise<void> {
   const job = await lease(id);
   if (!job) return;
+  job.state = { ...(job.state ?? { created: [], media: {}, accounts: {} } satisfies JobState), blocked };
   const patch: Record<string, unknown> = { lease_until: null };
   try {
     if (await advance(job, Date.now() + budgetMs)) patch.status = "created";
@@ -67,19 +87,20 @@ export async function runJob(id: string, budgetMs = 240_000): Promise<void> {
     } else {
       patch.status = "failed";
       patch.error = msg;
+      patch.state = st;
     }
   }
   await db().from("autoupload_jobs").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
 }
 
-// Крон раз в минуту: незаконченные задания — дальше.
+// Крон раз в минуту: незаконченные заливы — дальше, у каждого человека свой первый в очереди.
 export async function runOpenJobs(budgetMs: number): Promise<number> {
-  const { data } = await db().from("autoupload_jobs").select("id").eq("status", "creating").order("created_at").limit(3);
+  const { data } = await db().from("autoupload_jobs").select("user_id").eq("status", "creating").order("created_at");
   const deadline = Date.now() + budgetMs;
-  for (const j of data ?? []) {
+  for (const userId of new Set((data ?? []).map((j) => j.user_id as string))) {
     const left = deadline - Date.now();
     if (left < 20_000) break;
-    await runJob(j.id as string, left - 10_000);
+    await runNext(userId, left - 10_000);
   }
   return data?.length ?? 0;
 }

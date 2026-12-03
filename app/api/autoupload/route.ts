@@ -5,7 +5,7 @@ import { INTEGRATIONS } from "@/lib/nav";
 import { juniorDid } from "@/lib/telegram/links";
 import type { PlanInput } from "@/lib/autoupload/plan";
 import { accountDetails, myAccounts, myCreatives, myLandings } from "@/lib/autoupload/options";
-import { cancelJob, createJob, listJobs, planFor, runJob } from "@/lib/autoupload/jobs";
+import { cancelJob, createJob, listJobs, planFor, runNext } from "@/lib/autoupload/jobs";
 import { warehouse } from "@/lib/warehouse/read";
 import { checkAutouploadKey, deleteAutouploadKey, setAutouploadKey, viewAutouploadKey } from "@/lib/autoupload/key";
 import { listMetaKeys } from "@/lib/connections/metaKeys";
@@ -79,7 +79,7 @@ export async function POST(req: Request) {
     if (b.op === "preview") return NextResponse.json({ plan });
     if (b.op === "launch") {
       const id = await createJob(me.id, plan, selfOf(me).id);
-      after(() => runJob(id));
+      after(() => runNext(me.id));
       return NextResponse.json({ id });
     }
     return fail("Неизвестная операция");
