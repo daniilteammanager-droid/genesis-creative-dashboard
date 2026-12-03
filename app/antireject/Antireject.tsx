@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Icon, type IconName } from "@/components/ui";
 import { CreoLink } from "@/components/CreoModal";
+import { seg } from "@/components/ui";
+import Moderation from "./Moderation";
 
 // «Антиотклон» (Decision 083, 091) — как вкладка Артёма: отклонённые объявления своих
 // кабинетов, действия прямо отсюда (ссылка, ФП, Multi-advertiser — выбор, проверка,
 // подтверждение; уникализация с заменой видео), история и лендинги Torro. Уникализация
-// из библиотеки — своя вкладка «Уникализация».
+// из библиотеки — своя вкладка «Уникализация». «✦ Модерация» — AI-разбор, что режет Meta (Decision 139).
 
 const card = "card p-5";
 
@@ -32,7 +34,8 @@ const post = (body: Record<string, unknown>) =>
   fetch("/api/antireject", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
     .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok || d.error) throw new Error(d.error ?? "Не получилось"); return d; });
 
-export default function Antireject() {
+export default function Antireject({ moderation = false }: { moderation?: boolean }) {
+  const [tab, setTab] = useState<"ads" | "moderation">(moderation ? "moderation" : "ads");
   const [v, setV] = useState<View | null>(null);
   const [tail, setTail] = useState("nature");
   const [frame, setFrame] = useState("nature");
@@ -74,6 +77,21 @@ export default function Antireject() {
     finally { setScanning(false); }
   }
 
+  const tabs = (
+    <div className="seg">
+      <button type="button" onClick={() => setTab("ads")} {...seg(tab === "ads")}>Отклонённые объявления</button>
+      <button type="button" onClick={() => setTab("moderation")} {...seg(tab === "moderation")}>✦ Модерация</button>
+    </div>
+  );
+  if (tab === "moderation") {
+    return (
+      <div className="w-full p-4 md:p-8 space-y-4">
+        <h1 className="page-title">Антиотклон</h1>
+        {tabs}
+        <Moderation />
+      </div>
+    );
+  }
   if (!v) return <div className="w-full p-4 md:p-8 text-hint">Загружаю…</div>;
   const pick = (label: string, value: string, set: (s: string) => void) => (
     <label className="flex items-center gap-2 text-xs text-hint">{label}
@@ -91,6 +109,7 @@ export default function Antireject() {
         </div>
         <button type="button" disabled={scanning} onClick={scan} className={`btn border-violet-700/50 text-violet-200 py-2`}>{scanning ? "Проверяю…" : "↻ Проверить сейчас"}</button>
       </div>
+      {tabs}
 
       <div data-tour="ar-settings" className={`${card} flex flex-wrap gap-3 items-center`}>
         <span className="text-sm text-zinc-300">Мониторинг: каждые 15 минут{v.checkedAt ? `, последний прогон ${when(v.checkedAt)}` : ""}. Новое отклонение — алерт владельцу кабинета в Telegram.</span>

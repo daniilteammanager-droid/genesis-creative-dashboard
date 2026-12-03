@@ -18,17 +18,21 @@ export interface Answer { text: string; model: string; inputTokens: number; outp
 
 let client: Anthropic | null = null;
 
-export async function ask(model: string, system: string, user: string, maxTokens = 8000): Promise<Answer> {
+// schema — ответ строго JSON по этой схеме (structured outputs): текст ответа — сам JSON.
+export async function ask(model: string, system: string, user: string, maxTokens = 8000, schema?: Record<string, unknown>): Promise<Answer> {
   if (!aiReady()) throw new Error("AI-разборы не подключены: нет ANTHROPIC_API_KEY");
   client ??= new Anthropic();
-  const r = await client.beta.messages.create({
+  const body = {
     model, max_tokens: maxTokens, system,
-    messages: [{ role: "user", content: user }],
-    output_config: { effort: "medium" },
+    messages: [{ role: "user" as const, content: user }],
+    output_config: { effort: "medium" as const, ...(schema ? { format: { type: "json_schema" as const, schema } } : {}) },
     betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-  });
+    fallbacks: "default" as const,
+  };
+  // Больше 16k токенов ответа SDK без потока не пускает (таймаут) — такой ответ (разбор модерации) идёт потоком.
+  const r = maxTokens > 16000 ? await client.beta.messages.stream(body).finalMessage() : await client.beta.messages.create(body);
   if (r.stop_reason === "refusal") throw new Error("Модель отказалась отвечать на этот запрос");
+  if (schema && r.stop_reason === "max_tokens") throw new Error("Ответ модели не уместился в лимит токенов");
   const text = r.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n").trim();
   if (!text) throw new Error("Модель вернула пустой ответ");
   const [pi, po] = PRICE[r.model] ?? PRICE[model] ?? [10, 50];

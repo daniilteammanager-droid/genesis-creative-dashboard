@@ -2,8 +2,9 @@ import { redirect } from "next/navigation";
 import { getProfile } from "@/lib/auth/server";
 import Antireject from "./Antireject";
 
-export default async function AntirejectPage() {
+// ?tab=moderation — сразу на «✦ Модерация» (кнопка в Telegram и карточка на Главной).
+export default async function AntirejectPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const me = await getProfile();
   if (!me) redirect("/login");
-  return <Antireject />;
+  return <Antireject moderation={(await searchParams).tab === "moderation"} />;
 }

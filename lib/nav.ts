@@ -82,6 +82,7 @@ const AREA_OF: [string, string[]][] = [
   ["/api/autoupload", ["/autoupload"]],
   // Уникализация ставит задания через /api/antireject (op uniq) — тот же роут, что антиотклон.
   ["/api/antireject", ["/antireject", "/uniquify"]],
+  ["/api/ai/moderation", ["/antireject"]],
   ["/api/report-live", ["/live-manager"]],
   ["/api/report-tree", ["/live-manager"]],
   ["/api/traffic-report", ["/traffic-report"]],
@@ -109,7 +110,7 @@ const TOOL_AREAS: Record<string, string[]> = {
   get_campaigns: ["/live-manager"], get_live_state: ["/live-manager"], manage_campaigns: ["/live-manager"], get_cabinets: ["/live-manager"],
   get_creative: ["/creatives", "/traffic-report"], get_transcript: ["/creatives", "/traffic-report"], get_ai_analysis: ["/creatives", "/traffic-report"],
   get_check: ["/check"],
-  get_rejects: ["/antireject"],
+  get_rejects: ["/antireject"], get_moderation: ["/antireject"],
   get_tasks: ["/tasks"], add_tasks: ["/tasks"], update_tasks: ["/tasks"], delete_tasks: ["/tasks"], create_board: ["/tasks"], update_board: ["/tasks"],
   get_topups: ["/topups"], create_topup: ["/topups"],
   get_autoupload_options: ["/autoupload", "/uniquify"], preview_autoupload: ["/autoupload"], launch_autoupload: ["/autoupload"],

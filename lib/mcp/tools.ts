@@ -23,6 +23,7 @@ import { TOPUP_TOOLS } from "./topups";
 import { REPORT_TOOLS } from "./reports";
 import { KEY_TOOLS } from "./keys";
 import { REJECT_TOOLS } from "./rejects";
+import { MODERATION_TOOLS } from "./moderation";
 import { AUTOUPLOAD_TOOLS } from "./autoupload";
 import { ANTIREJECT_TOOLS } from "./antireject";
 import { AUTOPAUSE_TOOLS } from "./autopause";
@@ -40,7 +41,7 @@ type Tool = ToolDef<Ctx>;
 export const SERVER: ServerInfo = {
   name: "genesis-dashboard",
   title: "Genesis Dashboard",
-  version: "1.11.0",
+  version: "1.12.0",
   instructions: [
     "Дашборд Genesis: реклама Facebook и Telegram Ads и CRM Torro команды медиабаинга.",
     "Видно ровно то, что пользователь видит в дашборде: баер — только свои кабинеты и крео, владелец и тимлид — всю команду (параметр buyer — один баер по имени или коду b1).",
@@ -51,6 +52,7 @@ export const SERVER: ServerInfo = {
     "Менять можно паузу, запуск и дневной бюджет своих кампаний, адсетов и объявлений (manage_campaigns). Перед каждым изменением покажи пользователю, что именно поменяется, и дождись его согласия; сам ничего не меняй.",
     "Задачи — как раздел «Задачи»: личный холст человека и общие, куда его добавили (get_tasks, add_tasks, update_tasks, delete_tasks, create_board, update_board). Добавляй и меняй задачи и холсты, когда человек об этом просит; перед удалением назови, что удалится, и дождись согласия.",
     "Отклонённые объявления Meta — get_rejects: какие крео, тексты, лица и ленды реджектят и за какие политики, с историей с конца октября 2026 и действиями антиотклона; только чтение. Ограничения истории — в поле history ответа, говори о них, делая выводы.",
+    "Модерация Meta — get_moderation: AI-разбор за 30 дней, какие тексты режут и за что, стоп-лист «нельзя» и «желательно не» с заменами, что проходит; с text — проверь по стоп-листу текст, который человек собирается заливать, и предложи замены. Только чтение.",
     "Автозалив — как раздел «Автозалив»: get_autoupload_options (кабинеты, сохранённые сборки, ссылки MVP, креативы Медиатеки по лицу, подходу и версии), preview_autoupload — план залива (по сохранённой сборке или форме целиком, как на странице, с 1-1-1), launch_autoupload — создать кампании в Meta, get_autoupload_jobs — ход, cancel_autoupload — удалить созданное, resume_autoupload — продолжить упавший залив, save_autoupload_draft — сохранить сборку, get_media_upload_url — загрузить крео в Медиатеку. Залив тратит деньги: перед launch_autoupload покажи человеку план из preview_autoupload целиком (кабинеты, кампании, бюджеты, старт, на паузе или нет) и дождись его «да»; заливай только его plan_id. Залив упал на «лимите запросов приложения» — смени активную прилку set_active_meta_key на другую с can_write (get_meta_keys) и продолжи тот же залив resume_autoupload; на «лимите запросов к кабинету» (80004) смена прилки не поможет — лимит кабинета общий, подожди и продолжи тот же залив позже. Нового залива не создавай.",
     "Медиатека — свои файлы крео: import_media_from_url — скачать файл по ссылке на сервере и положить в Медиатеку (быстрее, чем загружать с компьютера), rename_media, delete_media, move_media — переложить в папку подхода или свою папку внутри вкладок Роман и Рики; где что лежит — folder у креативов в get_autoupload_options. Перед удалением и заменой файла назови его человеку и дождись согласия.",
     "Антиотклон — как раздел «Антиотклон»: get_antireject_options и antireject_change — заменить в отклонённых объявлениях ссылку, ФП или Multi-advertiser (по одному или пачкой), check_rejects_now — проверить сейчас, get_antireject_history — история; start_uniquify и get_uniquify_jobs — уникализация видео (по объявлению готовое видео само встаёт в объявление). Перед каждым изменением скажи человеку, что поменяется, и дождись согласия.",
@@ -570,4 +572,4 @@ const refreshNow: Tool = {
   },
 };
 
-export const TOOLS: Tool[] = [getStats, getDeposits, refreshNow, getCampaigns, getCreative, getTranscript, getAiAnalysis, getCheck, getCabinets, ...MANAGE_TOOLS, ...TASK_TOOLS, ...TOPUP_TOOLS, ...REJECT_TOOLS, ...ANTIREJECT_TOOLS, ...AUTOUPLOAD_TOOLS, ...MEDIA_TOOLS, ...REPORT_TOOLS, ...AUTOPAUSE_TOOLS, ...KEY_TOOLS];
+export const TOOLS: Tool[] = [getStats, getDeposits, refreshNow, getCampaigns, getCreative, getTranscript, getAiAnalysis, getCheck, getCabinets, ...MANAGE_TOOLS, ...TASK_TOOLS, ...TOPUP_TOOLS, ...REJECT_TOOLS, ...MODERATION_TOOLS, ...ANTIREJECT_TOOLS, ...AUTOUPLOAD_TOOLS, ...MEDIA_TOOLS, ...REPORT_TOOLS, ...AUTOPAUSE_TOOLS, ...KEY_TOOLS];

@@ -14,6 +14,7 @@ import { runOpenJobs } from "@/lib/autoupload/jobs";
 import { syncAll as syncGr4 } from "@/lib/general-report-4/store";
 import { runQueue as runAiQueue } from "@/lib/ai/creo";
 import { runWeekly as runAiWeekly } from "@/lib/ai/summary";
+import { runModerationWeekly } from "@/lib/ai/moderationRun";
 import { runTaskReminders } from "@/lib/tasks/store";
 import { tickAutopause } from "@/lib/autopause/run";
 import { syncTexts } from "@/lib/texts/sync";
@@ -80,15 +81,18 @@ export async function POST(req: Request) {
     }
   }
   // AI-разборы — раз в час, в :20 (после часовой проверки границы теста): очередь автоматических
-  // разборов и недельная сводка (Decision 101). Тем же прогоном — напоминания о сроках задач и база текстов
-  // из Notion (Decision 138, до очереди: разбор крео берёт текст из неё): им нужен раз в час, а не своя строка в кроне VPS.
+  // разборов и недельная сводка (Decision 101), по четвергам — разбор модерации Meta (Decision 139). Тем же прогоном —
+  // напоминания о сроках задач и база текстов из Notion (Decision 138, до очереди: разбор крео берёт текст из неё):
+  // им нужен раз в час, а не своя строка в кроне VPS.
   if (raw === "ai") {
     try {
       const reminders = await runTaskReminders().catch((e) => `error: ${e instanceof Error ? e.message : e}`);
       const texts = await syncTexts().catch((e) => `error: ${e instanceof Error ? e.message : e}`);
-      const queue = await runAiQueue(170_000);   // было 200 с: 30 с отдали базе текстов, в 300 с влезает и сводка
+      // Разбор модерации — около 2 минут: после него (или его ошибки) очередь ждёт следующего часа, иначе не уложиться в 300 с.
+      const moderation = await runModerationWeekly().catch((e) => `error: ${e instanceof Error ? e.message : e}`);
+      const queue = moderation === "sent" || moderation.startsWith("error") ? "next hour" : await runAiQueue(170_000);   // 30 с — базе текстов
       const weekly = await runAiWeekly().catch((e) => `error: ${e instanceof Error ? e.message : e}`);
-      return NextResponse.json({ kind: "ai", queue, weekly, reminders, texts });
+      return NextResponse.json({ kind: "ai", queue, weekly, moderation, reminders, texts });
     } catch (e) {
       return NextResponse.json({ error: e instanceof Error ? e.message : "Ошибка" }, { status: 500 });
     }

@@ -2,10 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { AiText, VERDICT, type Verdict } from "@/app/traffic-report/AiPanel";
+import Link from "next/link";
 import { CreoLink } from "@/components/CreoModal";
+import { useModeration } from "@/app/antireject/Moderation";
 
 // Главная, AI-разборы (Decision 101): свежие разборы крео (баеру — свои и его лимит) и
-// недельная сводка по баерам для владельца и тимлида — с кнопкой «Собрать за 7 дней».
+// недельная сводка по баерам для владельца и тимлида — с кнопкой «Собрать за 7 дней»; модерация Meta (Decision 139) —
+// вывод и «нельзя», весь разбор — в Антиотклоне.
 
 interface Item { id: string; buyer_id: string; creo: string; verdict: Verdict | null; text: string; created_at: string; trigger: string }
 const when = (s: string) => new Date(s).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -54,7 +57,40 @@ export default function AiBlock({ lead }: { lead: boolean }) {
           </ul>
         </div>
       </div>
+      <ModerationCard />
     </section>
+  );
+}
+
+function ModerationCard() {
+  const r = useModeration().d?.row?.report;
+  if (!r) return null;
+  const never = r.stop.filter((s) => s.level === "never");
+  const dm = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
+  return (
+    <div className={`${card} mt-4 space-y-3`}>
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex-1 min-w-[14rem]">
+          <p className="font-semibold">Модерация Meta</p>
+          <p className="text-[11px] text-hint">Запуски с {dm(r.since)} по {dm(r.until)} · что режет Meta и почему · сам по четвергам</p>
+        </div>
+        <Link href="/antireject?tab=moderation" className="text-xs px-3 py-1.5 rounded-full border border-violet-800/50 text-violet-300 hover:bg-violet-900/20">Весь разбор и стоп-лист</Link>
+      </div>
+      <p className="text-sm text-zinc-200 leading-relaxed">{r.summary.split(/(?<=\.)\s/).slice(0, 2).join(" ")}</p>
+      {never.length > 0 && (
+        <div>
+          <p className="text-[11px] text-hint mb-2">Нельзя ни в коем случае · ещё {r.stop.length - never.length} «желательно не» в полном списке</p>
+          <div className="grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
+            {never.map((s) => (
+              <div key={s.phrase} className="bg-panel border border-red-500/30 rounded-xl px-3 py-2">
+                <p className="text-sm text-red-300">{s.phrase}</p>
+                <p className="text-[11px] text-hint">{s.ru ? `${s.ru} · ` : ""}отклонено {Math.round((s.seen.rejected / Math.max(1, s.seen.ads)) * 100)}%</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 

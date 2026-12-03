@@ -160,7 +160,7 @@ export function rowOf({ ad, times }: Hit, who: Who, showBuyer: boolean) {
 // ── Инструмент ───────────────────────────────────────────────────────────────
 
 // ponytail: вся история целиком (на 17.11 — ~1,1 тыс. строк, +30 в день), отбор в памяти. Вырастет за 20 тыс. — период и кабинеты в запрос к базе.
-async function loadAds(): Promise<Ad[]> {
+export async function loadAds(): Promise<Ad[]> {
   const db = warehouse();
   const [current, events] = await Promise.all([
     selectAll<CurrentRow>((from, to) => db.from("wh_rejected_ads")
