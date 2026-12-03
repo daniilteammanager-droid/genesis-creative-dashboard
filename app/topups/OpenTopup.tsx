@@ -10,7 +10,7 @@ import { feeLine } from "@/lib/topups/fee";
 // Открытая заявка у владельца (Decision 126): сумма и адрес с копированием, QR, кто платит и кнопки — те же, что
 // в платёжном чате. Нажатие идёт в те же функции, что у бота, поэтому чат и страница совпадают.
 
-export type Op = "take" | "release" | "paid" | "reject" | "hash";
+export type Op = "take" | "release" | "paid" | "reject" | "hash" | "fix";
 
 export const BADGE: Record<Stage, string> = {
   pending: "border-amber-700/40 text-amber-300", work: "border-blue-700/50 text-blue-300", search: "border-violet-700/50 text-violet-300",

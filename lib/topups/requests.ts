@@ -107,7 +107,7 @@ function line(r: Topup, st: Stage): string | null {
     case "pending": return null;
     case "work": return `Платит ${e(r.taken_by)}${r.taken_at ? ` с ${when(r.taken_at)}` : ""} — остальные не переводите`;
     case "search": return `${e(r.closed_by)} отметил оплату — ищу перевод. Хэш — ответом на это сообщение`;
-    case "paid": return `${r.closed_by ? `Оплатил ${e(r.closed_by)}` : "Перевод найден сам"}${r.paid_at ? ` · ${when(r.paid_at)}` : ""}${r.paid_amount ? ` · пришло ${money(r.paid_amount)} ${r.asset}` : ""}`;
+    case "paid": return `${r.closed_by ? `Оплатил ${e(r.closed_by)}` : "Перевод найден сам"}${r.paid_at ? ` · ${when(r.paid_at)}` : ""}${r.paid_amount ? ` · пришло ${money(r.paid_amount)} ${r.asset}${r.paid_amount !== r.amount ? ` вместо ${money(r.amount)}` : ""}` : ""}`;
     case "rejected": return `Отклонил ${e(r.closed_by)}`;
     case "expired": return `Время вышло${r.expires_at ? ` в ${when(r.expires_at)}` : ""} — нужна новая заявка`;
   }
@@ -277,12 +277,13 @@ const hashTaken = async (hash: string) =>
 
 // Закрыть оплатой. Условие status = pending — двойной клик и параллельный крон
 // не закроют дважды; занятый хэш не запишется за вторую заявку (unique).
-// expired — автопоиск закрывает и заявку, у которой вышел срок (перевод пришёл в срок или чуть позже).
-export async function markPaid(id: string, pay: { hash: string; amount?: number }, by: string | null, expired = false): Promise<Topup | string> {
+// from — из каких статусов: автопоиск закрывает и истёкшую (перевод пришёл в срок или чуть позже), владелец
+// исправляет отклонённую и истёкшую (fixPaid).
+export async function markPaid(id: string, pay: { hash: string; amount?: number }, by: string | null, from: Topup["status"][] = ["pending"]): Promise<Topup | string> {
   const { data, error } = await db().from("topup_requests").update({
     status: "paid", tx_hash: pay.hash, paid_amount: pay.amount ?? null, paid_at: new Date().toISOString(),
     closed_by: by, searching_since: null,
-  }).eq("id", id).in("status", expired ? ["pending", "expired"] : ["pending"]).select("id");
+  }).eq("id", id).in("status", from).select("id");
   if (error) {
     if (/duplicate|unique/i.test(error.message)) {
       const { data: other } = await db().from("topup_requests").select("number").eq("tx_hash", pay.hash).maybeSingle();
@@ -366,6 +367,26 @@ export async function hashPaid(id: string, text: string, by: string | null): Pro
   return seen ? {} : { warn: `#${r.number} закрыта этим хэшем, но перевода на адрес заявки в блокчейне не видно — проверь хэш.` };
 }
 
+// Исправить закрытую заявку (03.12.2026, #216: перевели 109,91 вместо 100,91 — автопоиск ждёт точную сумму, заявку
+// отклонили, перевод нашёлся потом). Владелец закрывает отклонённую или истёкшую заявку оплатой по хэшу — только если
+// перевод виден в блокчейне на адрес заявки: сумма — из него, в «Ушло» идёт то, что пришло. Занятый хэш — отказ, как везде.
+export async function fixPaid(id: string, text: string, by: string | null): Promise<string | null> {
+  const hash = parseHash(text);
+  if (!hash) return "Не вижу хэша — вставь хэш транзакции или ссылку на неё.";
+  const r = await getTopup(id);
+  if (!r) return "Заявки нет.";
+  if (r.status !== "rejected" && r.status !== "expired") return "Исправить можно только отклонённую или истёкшую заявку.";
+  let t: Transfer | null;
+  try {
+    t = await transferByHash(r.network, r.asset, r.address, hash, Date.parse(r.created_at));
+  } catch {
+    return "Обозреватель блокчейна не ответил — попробуй через минуту.";
+  }
+  if (!t) return `По этому хэшу перевода ${r.asset} ${r.network} на адрес #${r.number} не видно — проверь хэш.`;
+  const res = await markPaid(r.id, t, by, ["rejected", "expired"]);
+  return typeof res === "string" ? res : null;
+}
+
 // Ответ хэшем на сообщение заявки в чате.
 export async function topupByMessage(chatId: number, messageId: number): Promise<Topup | null> {
   // JSON строкой: массив supabase-js превращает в литерал массива Postgres, а не в jsonb.
@@ -394,7 +415,7 @@ export async function tickTopups(): Promise<{ searched: number; found: number; e
       out.searched++;
       const t = await trySearch(r, d);
       // Кто закрыл — тот, кто нажал «Оплачено»; никто не нажимал — пусто: в чате «перевод найден сам».
-      if (t && typeof (await markPaid(r.id, t, r.closed_by, d.expired)) !== "string") out.found++;
+      if (t && typeof (await markPaid(r.id, t, r.closed_by, d.expired ? ["pending", "expired"] : ["pending"])) !== "string") out.found++;
     } catch (e) {
       fail(e);
     }

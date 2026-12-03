@@ -3,7 +3,7 @@ import { getProfile } from "@/lib/auth/server";
 import { createLinkCode } from "@/lib/telegram/links";
 import { paymentUri, qrPng } from "@/lib/topups/qr";
 import {
-  createTopup, getTopup, hashPaid, listTopups, openCount, pressPaid, reject, release, take, topupChat, topupTg, type TopupInput,
+  createTopup, fixPaid, getTopup, hashPaid, listTopups, openCount, pressPaid, reject, release, take, topupChat, topupTg, type TopupInput,
 } from "@/lib/topups/requests";
 import { listTemplates, loadCategories } from "@/lib/topups/settings";
 
@@ -77,6 +77,7 @@ export async function POST(req: Request) {
       case "paid": error = await pressPaid(id, by); break;
       case "reject": error = await reject(id, by); break;
       case "hash": ({ error, warn: note } = await hashPaid(id, String(body.hash ?? ""), by)); break;
+      case "fix": error = await fixPaid(id, String(body.hash ?? ""), by); break;
       default: return fail(`Неизвестное действие: ${body.op}`);
     }
     if (error) return fail(error);

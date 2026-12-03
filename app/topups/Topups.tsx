@@ -29,7 +29,7 @@ const fmt = (n: number) => Math.round(n).toLocaleString("ru-RU");
 // Что с заявкой сейчас — словами, со временем и тем, кто закрыл.
 function detail(r: Topup): string {
   const by = r.closed_by ? ` · ${r.closed_by}` : "";
-  if (r.status === "paid") return `Оплачено ${r.paid_at ? stamp(r.paid_at) : ""}${by || " · перевод найден сам"}${r.paid_amount ? ` · пришло ${money(r.paid_amount)} ${r.asset}` : ""}`;
+  if (r.status === "paid") return `Оплачено ${r.paid_at ? stamp(r.paid_at) : ""}${by || " · перевод найден сам"}${r.paid_amount ? ` · пришло ${money(r.paid_amount)} ${r.asset}${r.paid_amount !== r.amount ? ` вместо ${money(r.amount)}` : ""}` : ""}`;
   if (r.status === "rejected") return `Отклонено${by}`;
   if (r.status === "expired") return `Время на оплату вышло${r.expires_at ? ` ${stamp(r.expires_at)}` : ""}`;
   if (r.searching_since) return `Отмечено оплаченным ${stamp(r.searching_since)}${by} — ищем перевод в блокчейне`;
@@ -47,7 +47,25 @@ type Tab = "list" | "analytics" | "settings";
 const DONE: Record<Op, string> = {
   take: "Заявка твоя — в чате уже «Платит …», остальные не переведут.", release: "Снова ждёт оплаты — и здесь, и в чате.",
   paid: "Ищем перевод в блокчейне — в чате тоже «ищу перевод».", reject: "Отклонена. В чате кнопки ушли.", hash: "Закрыта хэшем.",
+  fix: "Исправлено: заявка оплачена, сумма — из блокчейна. В чате тоже «оплачено».",
 };
+
+// Исправить отклонённую или истёкшую заявку, если перевод по ней всё-таки был (03.12.2026, #216): хэш — и заявка
+// оплачена суммой из блокчейна. Только владельцу; сервер проверяет роль, статус и что перевод пришёл на адрес заявки.
+function Fix({ r, busy, onFix }: { r: Topup; busy: boolean; onFix: (hash: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [hash, setHash] = useState("");
+  if (!open) return <button type="button" className="btn btn-sm mt-1.5" onClick={() => setOpen(true)}>Исправить: оплачено по хэшу</button>;
+  return (
+    <form className="flex flex-wrap items-center gap-2 mt-1.5" onSubmit={(e) => { e.preventDefault(); onFix(hash); }}>
+      <label htmlFor={`fix-${r.id}`} className="label basis-full">Перевод по #{r.number} был — хэш или ссылка на транзакцию. Сумма возьмётся из блокчейна</label>
+      <input id={`fix-${r.id}`} value={hash} onChange={(e) => setHash(e.target.value.trim())} className="field flex-1 min-w-[240px] font-mono"
+             placeholder="хэш или https://tronscan.org/#/transaction/…" autoFocus />
+      <button type="submit" className="btn btn-sm btn-primary" disabled={busy || hash.length < 10}>Закрыть оплатой</button>
+      <button type="button" className="btn btn-sm" onClick={() => { setOpen(false); setHash(""); }}>Отмена</button>
+    </form>
+  );
+}
 
 // Ряд чипов фильтра с подписью слева.
 function Chips({ label, items, on, toggle }: { label: string; items: { key: string; label: string }[]; on: string[]; toggle: (k: string) => void }) {
@@ -236,6 +254,9 @@ export default function Topups({ pairs, networks }: { pairs: Record<string, stri
                       </p>
                       {r.comment && <Comment text={r.comment} className="text-xs text-zinc-300 mt-1" />}
                       <p className="text-[11px] text-zinc-400 mt-1">{detail(r)}</p>
+                      {view.admin && (r.status === "rejected" || r.status === "expired") && (
+                        <Fix r={r} busy={acting === r.id} onFix={(hash) => act(r.id, "fix", hash)} />
+                      )}
                       {r.tx_hash && (
                         <p className="text-[11px] mt-0.5 break-all">
                           <a href={r.tx_url} target="_blank" rel="noreferrer" className="text-violet-300 hover:underline">Транзакция ↗</a>
