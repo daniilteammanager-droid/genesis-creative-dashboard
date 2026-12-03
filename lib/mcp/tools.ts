@@ -14,6 +14,7 @@ import { ingestForUser } from "@/lib/warehouse/ingest";
 import { selectAll } from "@/lib/warehouse/read";
 import { normalize } from "@/lib/creatives/naming";
 import { mskDay, mskDaysAgo, mskTime } from "@/lib/day";
+import { textFor } from "@/lib/texts/read";
 import type { Profile } from "@/lib/auth/types";
 import { ToolError, type ToolDef, type ServerInfo } from "./protocol";
 import { MANAGE_TOOLS } from "./manage";
@@ -39,7 +40,7 @@ type Tool = ToolDef<Ctx>;
 export const SERVER: ServerInfo = {
   name: "genesis-dashboard",
   title: "Genesis Dashboard",
-  version: "1.10.0",
+  version: "1.11.0",
   instructions: [
     "Дашборд Genesis: реклама Facebook и Telegram Ads и CRM Torro команды медиабаинга.",
     "Видно ровно то, что пользователь видит в дашборде: баер — только свои кабинеты и крео, владелец и тимлид — всю команду (параметр buyer — один баер по имени или коду b1).",
@@ -351,15 +352,15 @@ const getCreative: Tool = {
 
 const getTranscript: Tool = {
   name: "get_transcript",
-  title: "Расшифровка крео",
-  description: "Текст видео крео по-русски (расшифровка воркера). Ищется по точному имени, иначе — по тому же тексту и версии (код до vN), иначе — как в модалке крео: другая версия того же текста tN того же баера (у готовой уникализации v70 — расшифровка v1). Баеру — только свои крео (свой bN) и общие без кода баера.",
+  title: "Текст и расшифровка крео",
+  description: "Текст крео — двумя частями. script: сценарий из базы текстов баера в Notion по bN + tN из имени (хук, текст RU / ES, тема, подход, лицо, статус, ссылка на страницу) — так задумано. transcript: расшифровка видео воркером — что звучит на самом деле (у статики — распознанный текст картинки, с мусором). Расшифровка ищется по точному имени, иначе — по тому же тексту и версии (код до vN), иначе — как в модалке крео: другая версия того же текста tN того же баера (у готовой уникализации v70 — расшифровка v1). Баеру — только свои крео (свой bN) и общие без кода баера; база текстов — только своя.",
   inputSchema: {
     type: "object",
     properties: { name: { type: "string", description: "Имя крео или файла, например vid-storytell-t31-v1-b2-es-ar." } },
     required: ["name"],
     additionalProperties: false,
   },
-  annotations: { ...READ, title: "Расшифровка крео" },
+  annotations: { ...READ, title: "Текст и расшифровка крео" },
   async run({ me }, a) {
     const name = str(a.name);
     if (!name) throw new ToolError("Нужно имя крео");
@@ -377,8 +378,13 @@ const getTranscript: Tool = {
     const direct = mine.find((r) => r.code === key);
     const text = direct?.text ?? pickTranscript(mine, me.role === "buyer" ? me.buyer_code : buyerCodeIn(name))
       ?? await otherVersionTranscript(name, me.role === "buyer" ? me.buyer_code : null);
-    if (!text) return { name, transcript: null, note: "Расшифровки нет: видео не загружено в Медиатеку, ещё не расшифровано или это не твоё крео." };
-    return { name, matched: direct?.code ?? mine.find((r) => r.text === text)?.code, transcript: text };
+    const t = await textFor(me, name);
+    const script = t && Object.fromEntries(Object.entries({
+      text: `t${t.text_no}`, title: t.title, status: t.status, approach: t.approach, face: t.face, funnel: t.funnel, segment: t.segment,
+      hooks: t.hooks, ru: t.text_ru, es: t.text_es, en: t.text_en, url: t.url, edited: t.edited_at.slice(0, 10),
+    }).filter(([, v]) => v));
+    if (!text && !script) return { name, transcript: null, script: null, note: "Ни расшифровки, ни текста в базе: видео не загружено или не расшифровано, номера tN нет в базе текстов баера в Notion (или в имени нет bN и tN), или это не твоё крео." };
+    return { name, script, matched: text ? direct?.code ?? mine.find((r) => r.text === text)?.code : undefined, transcript: text };
   },
 };
 

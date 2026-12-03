@@ -9,9 +9,10 @@ import { legacyTile } from "@/lib/creatives/tile";
 import { noteKey } from "@/lib/creatives/notes";
 import CreativeStats from "./CreativeStats";
 import CreativeAi from "./CreativeAi";
+import CreativeText from "./CreativeText";
 import { Icon, Spinner } from "./ui";
 
-// Модалка крео — общая для легаси-библиотеки и новой картотеки: видео, расшифровка,
+// Модалка крео — общая для легаси-библиотеки и новой картотеки: видео, текст из базы текстов и расшифровка,
 // заметка, избранное и все цифры крео со склада за выбранный период и по неделям
 // (CreativeStats). Цифры с карточки — запасные, если на складе крео нет.
 
@@ -181,10 +182,8 @@ export default function CreativeModal({
               <p className="text-xs text-amber-300/90">Этой версии в Медиатеке нет — показана {otherVersion} этого крео</p>
             )}
 
-            {/* Расшифровка */}
-            <div className="bg-panel border border-line rounded-xl p-4">
-              <div className="flex items-center justify-between mb-3">
-                <div className="text-violet-400/50 text-xs uppercase tracking-widest">Расшифровка</div>
+            {/* Текст из базы текстов и расшифровка (Decision 138) */}
+            <CreativeText key={item.creative} code={item.creative} edit={<>
                 {!transcriptionEditing && supabaseAvailable && (
                   <button
                     onClick={() => { setTranscriptionDraft(transcriptionText); setTranscriptionEditing(true); }}
@@ -196,7 +195,7 @@ export default function CreativeModal({
                 {!supabaseAvailable && (
                   <span className="text-xs text-hint italic">Сохранение временно недоступно</span>
                 )}
-              </div>
+              </>}>
               {transcriptionEditing ? (
                 <>
                   <textarea
@@ -226,7 +225,7 @@ export default function CreativeModal({
                   {transcriptionStatus === "saved" && <p className="text-green-400 text-xs mt-2">✓ Сохранено</p>}
                 </>
               )}
-            </div>
+            </CreativeText>
 
             {/* Заметки */}
             <div className="bg-panel border border-line rounded-xl p-4">

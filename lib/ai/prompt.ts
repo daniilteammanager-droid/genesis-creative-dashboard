@@ -12,6 +12,7 @@ export interface GeoFacts { geo: string; name: string; stage: Stage; sums: Sums 
 export interface CreoFacts {
   buyer: string; creo: string; face: string; funnel: string;
   transcript: string | null;
+  script?: string | null;   // сценарий из базы текстов баера в Notion по bN + tN (Decision 138): хук и текст
   geos: GeoFacts[];
   total: Sums;
   team: { region: string; sums: Sums }[];   // средние команды по регионам — в промпт только цены и конверсии, без сумм
@@ -27,7 +28,8 @@ ROMI = (ревенью − спенд) / спенд. Целевая цена д�
 Разбор читает баер, и он только про его крео: не упоминай других баеров, их крео и связки и не советуй брать чужое.
 Средние команды — ориентир по ценам и конверсиям; суммы команды ты не знаешь и не называешь.
 
-По транскрипту и цифрам дай разбор на русском, не больше 200 слов, для баера, который решает, что делать с крео:
+Сценарий — текст из базы текстов баера, как задумано; транскрипт — что на самом деле звучит в видео (у статики — распознанный
+текст картинки). Разойдись они — скажи. По тексту и цифрам дай разбор на русском, не больше 200 слов, для баера, который решает, что делать с крео:
 Первая строка — ровно «Вердикт: масштабировать», «Вердикт: держать», «Вердикт: доработать» или «Вердикт: выключить», дальше через тире — почему, в цифрах.
 Потом коротко: где рвётся воронка (CTR, цена подписки, подписка → диалог, диалог → деп) по сравнению со средними команды своего региона;
 что в тексте работает или мешает (хук первых секунд, обещание, призыв); 2–3 конкретные идеи для следующей версии или по гео.
@@ -56,8 +58,9 @@ export function creoPrompt(f: CreoFacts): string {
   return [
     `Крео: ${f.creo} · баер: ${f.buyer}${f.face ? ` · лицо: ${f.face}` : ""}${f.funnel ? ` · воронка: ${f.funnel}` : ""}`,
     "",
+    ...(f.script?.trim() ? ["Сценарий из базы текстов:", f.script.trim(), ""] : []),
     "Транскрипт:",
-    f.transcript?.trim() || "(транскрипта нет — разбирай по цифрам и коду крео)",
+    f.transcript?.trim() || (f.script?.trim() ? "(транскрипта нет — разбирай по сценарию)" : "(транскрипта нет — разбирай по цифрам и коду крео)"),
     "",
     "Цифры:",
     line("Итого", f.total),
@@ -82,7 +85,7 @@ export function pickTranscript(rows: { code: string; text: string }[], buyerCode
 // Отпечаток цифр: те же цифры — тот же разбор, повторно не платим.
 export function dataHash(f: CreoFacts): string {
   const r = (s: Sums) => [s.spend.toFixed(0), s.impr, s.clicks, s.subs, s.dia, s.deps, Math.round(s.rev)].join(",");
-  return createHash("sha1").update([f.transcript ?? "", ...f.geos.map((g) => `${g.geo}:${r(g.sums)}`)].join("|")).digest("hex");
+  return createHash("sha1").update([f.transcript ?? "", ...(f.script ? [f.script] : []), ...f.geos.map((g) => `${g.geo}:${r(g.sums)}`)].join("|")).digest("hex");
 }
 
 export type Verdict = "scale" | "hold" | "rework" | "off";

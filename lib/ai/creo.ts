@@ -8,6 +8,8 @@ import { geoName, regionName, stageOf, REST, type Cell, type Sums } from "@/lib/
 import { dashboardUrl } from "@/lib/alerts/autocheck";
 import { buyerCodeIn, textNoOf } from "@/lib/creatives/code";
 import { notesMap, transcriptOf as noteTranscript } from "@/lib/creatives/notes";
+import { textFor } from "@/lib/texts/read";
+import { scriptOf } from "@/lib/texts/text";
 import { aiReady, ask, CREO_MODEL } from "./claude";
 import { CREO_SYSTEM, WINDOW_DAYS, creoPrompt, dataHash, parseVerdict, pickTranscript, textBase, toTelegramHtml, type CreoFacts, type Verdict } from "./prompt";
 
@@ -102,6 +104,7 @@ export async function creoFacts(buyerId: string, creo: string): Promise<CreoFact
   return {
     buyer: label, creo, face: uniq(mine.map((c) => c.face)), funnel: uniq(mine.map((c) => c.funnel)),
     transcript: await transcriptOf(creo, buyer.buyer_code ?? null),
+    script: await textFor(buyer, creo).then((t) => (t ? scriptOf(t) : null), () => null),
     geos: [...byGeo].filter(([g]) => g !== REST).sort((a, b) => b[1].spend - a[1].spend)
       .map(([geo, sums]) => ({ geo, name: geoName(geo), stage: stageOf(sums, geo), sums })),
     total,

@@ -20,6 +20,11 @@ const p = creoPrompt(f);
 assert.ok(p.includes("Испания (есть депы): спенд $319"));
 assert.ok(p.includes("Вчера я поймал сделку"));
 assert.ok(creoPrompt({ ...f, transcript: null }).includes("транскрипта нет"));
+// Сценарий из базы текстов (Decision 138) — в промпте перед транскриптом; без него хэш прежний, с ним — новый разбор.
+assert.ok(creoPrompt({ ...f, script: "Хук: Сделка в минусе?" }).includes("Сценарий из базы текстов:\nХук: Сделка в минусе?"));
+assert.ok(creoPrompt({ ...f, transcript: null, script: "x" }).includes("разбирай по сценарию"));
+assert.equal(dataHash(f), dataHash({ ...f, script: null }));
+assert.notEqual(dataHash(f), dataHash({ ...f, script: "x" }));
 // Средние команды — без сумм: баер не должен узнать спенд и ревенью команды.
 const teamLine = p.split("\n").find((l) => l.startsWith("Испания:"))!;
 assert.ok(teamLine.includes("цена депа") && !teamLine.includes("спенд") && !teamLine.includes("ревенью"));
