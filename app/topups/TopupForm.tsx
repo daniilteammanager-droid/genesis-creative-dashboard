@@ -23,6 +23,15 @@ const timeLabel = (m: number | null) => TIMES.find((t) => t.minutes === m)?.labe
 const ADDRESS: Record<string, string> = { TRC20: "T…", ERC20: "0x…", BEP20: "0x…", BTC: "bc1… / 1… / 3…", TON: "UQ… / EQ…" };
 const money = (n: number) => n.toLocaleString("ru-RU", { maximumFractionDigits: 9 });
 const num = (s: string) => Number(s.replace(",", "."));
+// Ответил не дашборд (Firewall Vercel, VPN, прокси — 02.12.2026 баер видел только «Не получилось»): код и начало ответа
+// в тексте ошибки, чтобы по скрину было видно, кто ответил. Свой ответ дашборда — всегда JSON с error.
+async function readJson(res: Response) {
+  const text = await res.text().catch(() => "");
+  try { return JSON.parse(text); } catch {
+    const head = (text.match(/<title[^>]*>([^<]*)/i)?.[1] ?? text).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+    throw new Error(`Не получилось — ответ ${res.status}${head ? `: «${head}»` : ", пустой"}. Пришли скрин владельцу`);
+  }
+}
 
 export default function TopupForm({ categories, pairs, networks, templates, own, onCreated, onTemplates }: {
   categories: Category[]; pairs: Record<string, string[]>; networks: Record<string, string>; templates: Template[];
@@ -86,8 +95,8 @@ export default function TopupForm({ categories, pairs, networks, templates, own,
   async function templateCall(body: unknown, done: string) {
     try {
       const res = await fetch("/api/topups/templates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      const d = await res.json().catch(() => null);
-      if (!res.ok || !d?.templates) throw new Error(d?.error ?? "Не получилось — попробуй ещё раз");
+      const d = await readJson(res);
+      if (!res.ok || !d?.templates) throw new Error(d?.error ?? `Не получилось — ответ ${res.status}, попробуй ещё раз`);
       onTemplates(d.templates);
       setMsg({ ok: true, text: done });
       return true;
@@ -123,8 +132,8 @@ export default function TopupForm({ categories, pairs, networks, templates, own,
           wallet: useWallet ? wallet!.name : null, network: useWallet ? undefined : net, asset: useWallet ? undefined : coin,
           address: useWallet ? undefined : address, minutes: minutes < 0 ? null : minutes, comment }),
       });
-      const d = await res.json().catch(() => null);
-      if (!res.ok || !d?.topups) throw new Error(d?.error ?? "Не получилось — попробуй ещё раз");
+      const d = await readJson(res);
+      if (!res.ok || !d?.topups) throw new Error(d?.error ?? `Не получилось — ответ ${res.status}, попробуй ещё раз`);
       onCreated(d);
       setMsg({ ok: true, text: "Заявка ушла на оплату. Статус, хэш и ссылка на транзакцию появятся здесь в списке" });
       setAmount(""); setFee(""); setAddress(""); setComment(""); setMinutes(-1); setTplId("");
