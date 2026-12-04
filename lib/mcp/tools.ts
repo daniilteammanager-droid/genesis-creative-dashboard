@@ -567,8 +567,8 @@ const refreshNow: Tool = {
     const { data } = await warehouse().from("wh_ingest_runs").select("started_at").eq("kind", "today").eq("user_id", who).order("started_at", { ascending: false }).limit(1);
     const last = data?.[0]?.started_at as string | undefined;
     if (last && Date.now() - Date.parse(last) < REFRESH_GAP_MS) return { refreshed: false, note: "Склад этого баера обновлялся меньше 3 минут назад — цифры свежие", data_as_of: await dataAsOf([who]) };
-    const r = await ingestForUser(who, "today");
-    return { refreshed: true, ad_rows: r.adRows, failed_accounts: r.failedAccounts || undefined, data_as_of: await dataAsOf([who]) };
+    const r = await ingestForUser(who, "today", { busy: "join" });
+    return { refreshed: true, ad_rows: r.skipped ? undefined : r.adRows, failed_accounts: r.failedAccounts || undefined, data_as_of: await dataAsOf([who]) };
   },
 };
 

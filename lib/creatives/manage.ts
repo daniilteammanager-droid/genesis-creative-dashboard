@@ -1,7 +1,7 @@
 import { S3Client, CopyObjectCommand, DeleteObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { selfOf, type Profile } from "@/lib/auth/types";
 import { mayManageKey } from "./access";
-import { dropFace, moveFace, setFace, type Face } from "./faces";
+import { dropFace, moveFace, rowKey, setFace, type Face } from "./faces";
 import { defaultFolder, folderName } from "./folders";
 import { dropFolder, folderNames, moveFolder, setFolder } from "./foldersDb";
 
@@ -37,6 +37,9 @@ export async function objectExists(key: string): Promise<boolean> {
   }
 }
 
+// Занято ли имя: x.mov занят и тогда, когда воркер уже сжал прежний x.mov в x.mp4.
+export const taken = async (key: string) => (await objectExists(key)) || (rowKey(key) !== key && (await objectExists(rowKey(key))));
+
 // The worker writes previews as thumbnails/<basename>.<img ext> — the video's own .mp4/.mov
 // never appears there, which is exactly why /api/media pairs them up by basename alone.
 // Extension isn't guaranteed, so probe the ones in use.
@@ -64,9 +67,16 @@ async function findOriginal(key: string): Promise<string | undefined> {
   return undefined;
 }
 
-async function copyAndDelete(fromKey: string, toKey: string) {
-  await r2.send(new CopyObjectCommand({ Bucket, CopySource: `${Bucket}/${encodeURIComponent(fromKey)}`, Key: toKey }));
-  await r2.send(new DeleteObjectCommand({ Bucket, Key: fromKey }));
+const copy = (from: string, to: string) => r2.send(new CopyObjectCommand({ Bucket, CopySource: `${Bucket}/${encodeURIComponent(from)}`, Key: to }));
+const remove = (key: string) => r2.send(new DeleteObjectCommand({ Bucket, Key: key }));
+
+// Файл заменяют новым: его исходник больше не его, а автозалив и уникализация берут исходник первым — в рекламу ушло бы
+// старое видео (04.12.2026). Убираем в сторону, а не удаляем: загрузка может и не дойти. Превью переснимет воркер.
+export async function retireOriginal(key: string): Promise<void> {
+  const original = await findOriginal(key);
+  if (!original) return;
+  await copy(original, original.replace(/^originals\//, "originals/.old/"));
+  await remove(original);
 }
 
 // Можно ли трогать файл. Раньше владение читалось из creative_uploads по коду крео, а её строку переписывает любой,
@@ -84,38 +94,37 @@ async function mustExist(me: Profile, key: string) {
   if (!(await objectExists(key))) throw new MediaError(`Файла ${key} в Медиатеке нет`, 404);
 }
 
-// Превью и исходник до сжатия — при удалении и при замене файла новым (иначе автозалив взял бы старый исходник).
-export async function dropDerived(key: string): Promise<void> {
-  const thumb = await findThumbnail(key);
-  if (thumb) await r2.send(new DeleteObjectCommand({ Bucket, Key: thumb }));
-  const original = await findOriginal(key);
-  if (original) await r2.send(new DeleteObjectCommand({ Bucket, Key: original }));
-}
-
 export async function deleteMedia(me: Profile, key: string): Promise<void> {
   await mustExist(me, key);
-  await r2.send(new DeleteObjectCommand({ Bucket, Key: key }));
-  await dropDerived(key);
+  await remove(key);
+  const thumb = await findThumbnail(key);
+  if (thumb) await remove(thumb);
+  const original = await findOriginal(key);
+  if (original) await remove(original);
   await dropFace(key);
   await dropFolder(key);
 }
 
-// newName — имя файла с расширением, в той же папке. Отдаёт новый ключ.
+// newName — имя файла с расширением, в той же папке; само расширение остаётся прежним: с другим исходник лёг бы сам на себя
+// и удалился. Отдаёт новый ключ.
 export async function renameMedia(me: Profile, key: string, newName: string | undefined): Promise<string> {
   const name = newName?.trim();
   if (!name || !ALLOWED_EXT.test(name) || name.includes("/")) throw new MediaError("Недопустимое имя файла — разрешены mp4, mov, jpg, jpeg, png, webp");
   const folder = key.includes("/") ? key.slice(0, key.lastIndexOf("/")) : "";
-  const newKey = folder ? `${folder}/${name}` : name;
+  const file = baseName(name) + (/\.[^./]+$/.exec(key)?.[0] ?? "");
+  const newKey = folder ? `${folder}/${file}` : file;
   if (newKey === key) return newKey;
   await mustExist(me, key);
   if (await objectExists(newKey)) throw new MediaError("Файл с таким именем уже существует", 409);
 
-  await copyAndDelete(key, newKey);
-  const thumb = await findThumbnail(key);
+  const [thumb, original] = await Promise.all([findThumbnail(key), findOriginal(key)]);
+  // Исходник — первым, старое удаляется последним: обрыв посередине ничего не теряет. Копии — байт в байт: свою сжатую копию
+  // воркер узнаёт по размеру и под новым именем второй раз не сжимает.
+  if (original) await copy(original, `originals/${newKey.replace(/\.[^./]+$/, "")}.${original.split(".").pop()}`);
   // Keep the preview's own extension — only the basename follows the rename.
-  if (thumb) await copyAndDelete(thumb, `thumbnails/${baseName(name)}.${thumb.split(".").pop()}`);
-  const original = await findOriginal(key);
-  if (original) await copyAndDelete(original, `originals/${newKey.replace(/\.[^./]+$/, "")}.${original.split(".").pop()}`);
+  if (thumb) await copy(thumb, `thumbnails/${baseName(name)}.${thumb.split(".").pop()}`);
+  await copy(key, newKey);
+  for (const old of [key, thumb, original]) if (old) await remove(old);
   await moveFace(key, newKey);
   await moveFolder(key, newKey);
   return newKey;

@@ -44,7 +44,7 @@ const EVENT: Record<string, [keyof typeof TAG, string]> = {
   paused: ["red", "выключена"], returned: ["green", "возвращена"], asked: ["amber", "вопрос"], kept: ["sky", "оставлена"],
   suggested: ["amber", "предложено"], rules: ["violet", "правила"], settings: ["violet", "настройки"], error: ["red", "ошибка"],
 };
-const SKIP: Record<string, string> = { tgr: "TGR — пропускаем", exception: "в исключениях", grace: "первые часы после запуска", nodata: "нет цифр" };
+const SKIP: Record<string, string> = { tgr: "TGR — пропускаем", exception: "в исключениях", grace: "первые часы после запуска", nodata: "нет цифр", twin: "такое же имя у другой кампании", geo: "не узнали гео в имени" };
 
 // Следующий прогон: не раньше «последний + частота», на :08 или :38 (крон VPS).
 function nextRun(s: Settings): string | null {
@@ -107,6 +107,7 @@ export default function Autopause({ team }: { team: boolean }) {
   }, [st, rules, today]);
   const changes = useMemo(() => (st && rules ? diffRules(st.settings.rules, rules) : []), [st, rules]);
 
+  if ((!st || !rules) && note) return <div className="w-full p-4 md:p-8 text-sm text-red-400">{note.text} <button type="button" className="btn btn-sm ml-2" onClick={() => { setNote(null); load(null); }}>Повторить</button></div>;
   if (!st || !rules) return <div className="w-full p-4 md:p-8 text-hint flex items-center gap-2"><Spinner small /> Загружаю…</div>;
   const s = st.settings;
 

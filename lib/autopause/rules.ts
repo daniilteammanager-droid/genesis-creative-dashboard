@@ -6,6 +6,8 @@
 //   порядок — включённые стоп-правила, потом ступень дня; причина — первое сработавшее; цифры правила — за его окно;
 //   «спросить» — за всё время, хоть одно включённое условие; сравнение везде строгое.
 
+import { parseName } from "../creatives/code";
+
 export type Geo = "LATAM" | "ESP";
 export const GEOS: Geo[] = ["LATAM", "ESP"];
 export const GEO_NAME: Record<Geo, string> = { LATAM: "Латам", ESP: "Испания" };
@@ -59,9 +61,11 @@ export const DEFAULT_RULES: Rules = {
   },
 };
 
-// Гео — по имени кампании CAB####_ДД.ММ_ВОРОНКА_МАРКЕР_<ГЕО>_…: ESP — Испания, остальное — Латам (как в коде Артёма).
-export function geoOf(name: string): Geo {
-  return name.split("_")[4] === "ESP" ? "ESP" : "LATAM";
+// Гео — по имени кампании, словарём parseName: ESP, ES и SPAIN — Испания, остальные страны — Латам. Не узнали (прогрев
+// «New Traffic Campaign», чужой пост) — null: такую не судим, подписок у неё не бывает и «нет подписок» её выключило бы.
+export function geoOf(name: string): Geo | null {
+  const g = parseName(name).geo;
+  return g ? (g === "ES" ? "ESP" : "LATAM") : null;
 }
 export const geoCode = (name: string) => name.split("_")[4] ?? "";
 
@@ -116,10 +120,11 @@ export interface Verdict {
 
 const money = (v: number | null) => (v == null ? "—" : `$${v.toFixed(2)}`);
 
-export function evaluate(g: GeoRules, days: Day[]): Verdict {
+// kept — правила, на которых ответили «Оставить»: пропускаем только их, следующие проверяем дальше.
+export function evaluate(g: GeoRules, days: Day[], kept: string[] = []): Verdict {
   const all = sumDays(days, null);
   let hit: Verdict["hit"] = null, near: Verdict["near"] = null;
-  for (const r of rulesFor(g, days.length)) {
+  for (const r of rulesFor(g, days.length).filter((x) => !kept.includes(x.id))) {
     const s = sumDays(days, winDays(r.win));
     const cps = s.sub ? s.spend / s.sub : null, cpd = s.dia ? s.spend / s.dia : null;
     const cond = r.metric === "noSub" ? s.sub === 0 : r.metric === "noDia" ? s.dia === 0
@@ -152,8 +157,9 @@ export function factText(r: Pick<Rule, "metric">, s: Day): string {
 }
 
 // ─── Проверка правил на входе (страница, AI-доступ) ─────────────────────────────────────────────
-const num = (v: unknown, what: string, min = 0): number => {
-  const n = Number(v);
+// Пустое поле — не порог: страница шлёт его нулём, и «ПДП дороже $0» выключило бы все кампании с подписками.
+const num = (v: unknown, what: string, min = 0.01): number => {
+  const n = v == null || v === "" ? NaN : Number(v);
   if (!Number.isFinite(n) || n < min || n > 1e6) throw new Error(`${what}: нужно число от ${min}`);
   return n;
 };
@@ -202,7 +208,7 @@ export function cleanGeo(input: unknown, geo: Geo): GeoRules {
   const ask = (["cpd", "cps", "romi"] as const).map((k) => {
     const a = askIn.find((x) => x.k === k);
     const d = DEFAULT_RULES[geo].ask.find((x) => x.k === k)!;
-    return { k, v: a ? num(a.v, `${name}, «спросить» ${ASK_LABEL[k][0]}`, k === "romi" ? -100 : 0) : d.v, on: a ? a.on === true : false };
+    return { k, v: a ? num(a.v, `${name}, «спросить» ${ASK_LABEL[k][0]}`, k === "romi" ? -100 : undefined) : d.v, on: a ? a.on === true : false };
   });
   const ids = [...ladder.map((s) => s.id), ...stops.map((s) => s.id)];
   if (new Set(ids).size !== ids.length) throw new Error(`${name}: коды правил повторяются`);
@@ -246,16 +252,19 @@ export function diffRules(a: Rules, b: Rules): string[] {
 
 // ─── Кампания с общими настройками: TGR, исключения, «не выключать первые N часов» ──────────────
 export interface Exception { campaign_id: string; name: string; limit: number | null; until: string | null; by: string; at: string }
-export interface CampLike { id: string; name: string; geo: Geo; createdAt: string | null; start: string | null; days: Day[] }
+// twin — то же имя носит другая кампания баера с расходом: Torro отдаёт подписки по имени, чьи они — не узнать.
+// kept — коды правил, на которых эту кампанию оставили: снова решаем только при новом нарушении.
+export interface CampLike { id: string; name: string; geo: Geo | null; twin?: boolean; kept?: string[]; createdAt: string | null; start: string | null; days: Day[] }
 export interface JudgeSettings { rules: Rules; skip_tgr: boolean; grace_hours: number; exceptions: Exception[] }
 
 // ─── Решение по кампании с учётом общих настроек ────────────────────────────────────────────────
-export type Skip = "tgr" | "exception" | "grace" | "nodata";
+export type Skip = "tgr" | "twin" | "exception" | "grace" | "nodata" | "geo";
 export interface Judged<C extends CampLike = CampLike> { camp: C; verdict: Verdict | null; skip: Skip | null; exception: Exception | null }
 
 export function judge<C extends CampLike>(camp: C, s: JudgeSettings, now: Date, today: string): Judged<C> {
   const ex = s.exceptions.find((x) => x.campaign_id === camp.id && (!x.until || x.until >= today)) ?? null;
   if (s.skip_tgr && /_TGR_/i.test(camp.name)) return { camp, verdict: null, skip: "tgr", exception: null };
+  if (camp.twin) return { camp, verdict: null, skip: "twin", exception: ex };
   if (!camp.days.length) return { camp, verdict: null, skip: "nodata", exception: ex };
   const born = camp.createdAt ? Date.parse(camp.createdAt) : camp.start ? Date.parse(`${camp.start}T00:00:00+03:00`) : NaN;
   if (s.grace_hours > 0 && Number.isFinite(born) && now.getTime() - born < s.grace_hours * 3600_000) return { camp, verdict: null, skip: "grace", exception: ex };
@@ -267,11 +276,9 @@ export function judge<C extends CampLike>(camp: C, s: JudgeSettings, now: Date, 
     const hit = v.cps != null && v.cps > (ex.limit ?? Infinity) && v.all.spend > 0 ? { rule, sums: v.all } : null;
     return { camp, verdict: { ...v, hit, near: null, ask: false, askWhy: [] }, skip: null, exception: ex };
   }
-  return { camp, verdict: evaluate(s.rules[camp.geo], camp.days), skip: null, exception: null };
+  if (!camp.geo) return { camp, verdict: null, skip: "geo", exception: null };
+  return { camp, verdict: evaluate(s.rules[camp.geo], camp.days, camp.kept), skip: null, exception: null };
 }
-
-// «Сейчас нарушает» для «Оставить»: спрашиваем снова только при новом нарушении — другое правило или другая ступень.
-export const violationKey = (v: Verdict) => (v.hit ? v.hit.rule.id : null);
 
 // ─── Правка правил на странице — как в макете Артёма (addStep / delStep / setTo / addStop / setMetric) ─────
 const copy = <T>(o: T): T => JSON.parse(JSON.stringify(o));

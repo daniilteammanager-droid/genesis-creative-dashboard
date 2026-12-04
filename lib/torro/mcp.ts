@@ -44,8 +44,6 @@ interface Query {
 // по кампаниям идут параллельно и оба просят разбивку по странам (09.11.2026).
 const RATE_WAITS_MS = [5_000, 15_000, 30_000];
 export const rateLimited = (e: unknown) => e instanceof Error && /rate.?limit|HTTP 429|"code":\s*"busy"/i.test(e.message);
-// Torro не уложился в свои 25 с — повтор того же запроса упрётся в то же самое.
-export const timedOut = (e: unknown) => e instanceof Error && /"code":\s*"timeout"/.test(e.message);
 
 // patient = false — без повторов на лимите: фоновая работа (связки) уступает
 // основной загрузке и просто ждёт следующего запуска.
@@ -120,10 +118,10 @@ export const onlyClicks = (r: TorroRow) =>
 // выпадут при разбиении, это всплывёт здесь, а не тихой дырой.
 const CHECKED = ["click", "sub", "chat", "dep_count", "redep_count"] as const;
 // Итог запрошен раньше частей: пока идут запросы, приходит новый трафик, и части обгоняют
-// его на пару штук (1914 против 1913 ронял весь прогон). Части меньше итога — строки
+// его на пару штук (1914 против 1913 ронял весь прогон, 01.12.2026 у Артёма — 5501 против
+// 5481). Можно обогнать на 5 штук или на 1% итога, что больше. Части меньше итога — строки
 // потерялись, это ошибка. Депы сходятся точно.
-// ponytail: порог в штуках, хватает при 3000 кликов в день; трафик в разы больше — порог в %.
-const TRAFFIC_DRIFT = 5;
+const drift = (total: number) => Math.max(5, total * 0.01);
 
 // Все строки дня, сколько бы их ни было.
 //
@@ -189,7 +187,7 @@ export async function fetchDay(
   for (const k of CHECKED) {
     const sum = rows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
     const expected = Number(whole.summary[k]) || 0;
-    const allowed = k === "dep_count" || k === "redep_count" ? 0 : TRAFFIC_DRIFT;
+    const allowed = k === "dep_count" || k === "redep_count" ? 0 : drift(expected);
     if (sum < expected - 1e-6 || sum > expected + allowed + 1e-6) {
       throw new Error(`Torro: за ${base.day} части не сошлись с итогом по ${k} (${sum} против ${expected})`);
     }

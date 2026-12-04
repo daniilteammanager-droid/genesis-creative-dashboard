@@ -100,18 +100,21 @@ async function accountsOf(userId: string, tokens: { id: string; token: string }[
       failedKeys++;
       const message = e instanceof Error ? e.message : String(e);
       const { died, name } = await markMetaKey(k.id, message);
-      // Умерший ключ молчал в «Интеграциях»: у Артёма 27.10.2026 сутки не было расхода,
-      // и никто не знал. Теперь — баеру, владельцу и тимлидам, один раз на смерть ключа.
-      if (died) {
-        const { data: p } = await db().from("profiles").select("name, email").eq("id", userId).maybeSingle();
-        const text = `⚠️ <b>Ключ Meta перестал работать</b>\n${escapeHtml((p?.name as string) || (p?.email as string) || userId)} · ${escapeHtml(name)}\n` +
-          `Расход по его кабинетам в склад не идёт, пока ключ не заменить: Настройки → Интеграции.\n<i>${escapeHtml(message.slice(0, 200))}</i>`;
-        await notify(userId, "connection_broken", text).catch(() => 0);
-        await notifyLeads("connection_broken", text, userId);
-      }
+      if (died) await keyDied(userId, "Meta", message, name);
     }
   }
   return { seen, failedKeys };
+}
+
+// Умерший ключ молчал в «Интеграциях»: у Артёма 27.10.2026 сутки не было расхода, и никто
+// не знал. Теперь — баеру, владельцу и тимлидам, один раз на смерть ключа: Meta, а с
+// 04.12.2026 и Telegram Ads, Dolphin, FB Tool, Torro.
+async function keyDied(userId: string, source: string, message: string, name?: string) {
+  const { data: p } = await db().from("profiles").select("name, email").eq("id", userId).maybeSingle();
+  const text = `⚠️ <b>Ключ ${source} перестал работать</b>\n${escapeHtml((p?.name as string) || (p?.email as string) || userId)}${name ? ` · ${escapeHtml(name)}` : ""}\n` +
+    `${source === "Torro" ? "Подписки, диалоги и депы в склад не идут" : "Расход по его кабинетам в склад не идёт"}, пока ключ не заменить: Настройки → Интеграции.\n<i>${escapeHtml(message.slice(0, 200))}</i>`;
+  await notify(userId, "connection_broken", text).catch(() => 0);
+  await notifyLeads("connection_broken", text, userId);
 }
 
 // Чьи из увиденных кабинетов — этого человека. Свободные и свои закрепляются за
@@ -345,7 +348,8 @@ async function writeTgadsSpend(userId: string, keys: Awaited<ReturnType<typeof t
       await markTgadsKey(k.id, null);
     } catch (e) {
       out.failedAccounts++;
-      await markTgadsKey(k.id, e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      if (await markTgadsKey(k.id, message)) await keyDied(userId, "Telegram Ads", message, k.accountTitle);
     }
   }
   return out;
@@ -372,10 +376,16 @@ async function writeTargeting(kind: IngestKind, tokens: { token: string }[], see
 
 // ─── Прогон ─────────────────────────────────────────────────────────────────
 
-const TORRO_PAUSE_MS = 3 * 3600_000;
+// Источник упёрся в лимит или не принял ключ — ждёт 3 часа.
+const PAUSE_MS = 3 * 3600_000;
+const DAY_MS = 24 * 3600_000;
+// Столько живёт функция: незаконченный прогон старше — оборвался, ждать его нечего.
+const RUN_MS = 300_000;
 
+// busy — что делать, если «сегодня» этого баера уже грузит другой прогон: ничего (крон
+// пропускает), join — дождаться его, queue — дождаться и загрузить самому (новый ключ).
 export async function ingestForUser(
-  userId: string, kind: IngestKind, opts: { backfill?: boolean } = {}
+  userId: string, kind: IngestKind, opts: { backfill?: boolean; busy?: "join" | "queue" } = {}
 ): Promise<IngestResult> {
   const today = mskDay();
   const { since, until } = windowFrom(today, kind);
@@ -389,13 +399,36 @@ export async function ingestForUser(
   const tgKeys = await tgadsKeysOf(userId);
   if (tokens.length === 0 && !dolphin && !fbtool && !tgKeys.length && !torro) return { ...result, skipped: "нет подключений" };
 
-  const { data: progress } = await db().from("buyer_connections")
-    .select("spend_backfilled_from, spend_backfill_done, spend_backfill_empty, torro_backfilled_from, torro_backfill_done, tgads_backfilled_from, tgads_backfill_done, fbtool_accounts")
-    .eq("user_id", userId).maybeSingle();
-
   const runId = crypto.randomUUID();
-  await db().from("wh_ingest_runs").insert({ id: runId, user_id: userId, kind, since, until });
+  const { data: mine } = await db().from("wh_ingest_runs").insert({ id: runId, user_id: userId, kind, since, until }).select("started_at").single();
+  // Два прогона рядом удваивают запросы: 02.12.2026 несколько «Обновить сейчас» за две
+  // минуты выбили Артёму лимит Torro, и тот встал на 3 часа. Грузит тот, кто начал раньше.
+  if (mine && kind === "today") {
+    const rival = async () => (await db().from("wh_ingest_runs").select("id").eq("user_id", userId).eq("kind", kind).is("finished_at", null)
+      .lt("started_at", mine.started_at).gte("started_at", new Date(Date.now() - RUN_MS).toISOString()).limit(1)).data?.length;
+    if (await rival()) {
+      // Лишняя строка журнала убирается: законченная без расхода сошла бы за свежие данные.
+      if (opts.busy !== "queue") await db().from("wh_ingest_runs").delete().eq("id", runId);
+      while (opts.busy && await rival()) await new Promise((r) => setTimeout(r, 3000));
+      if (opts.busy !== "queue") return { ...result, skipped: "уже грузит другой прогон" };
+    }
+  }
+
+  const { data: progress } = await db().from("buyer_connections")
+    .select("spend_backfilled_from, spend_backfill_done, spend_backfill_empty, torro_backfilled_from, torro_backfill_done, tgads_backfilled_from, tgads_backfill_done, fbtool_accounts, torro_token_set_at, dolphin_set_at, fbtool_set_at")
+    .eq("user_id", userId).maybeSingle();
   const notes: string[] = [];
+
+  // Ошибки баера за сутки: по ним источник ждёт, и по ним же о мёртвом ключе говорим один раз.
+  const { data: fails } = await db().from("wh_ingest_runs").select("error, started_at").eq("user_id", userId)
+    .not("error", "is", null).gte("started_at", new Date(Date.now() - DAY_MS).toISOString());
+  const failed = (text: string, ms: number, since?: string | null) => {
+    const from = Math.max(Date.now() - ms, since ? Date.parse(since) : 0);
+    return (fails ?? []).some((f) => (f.error as string).includes(text) && Date.parse(f.started_at as string) > from);
+  };
+  const setAt: Record<string, string | null | undefined> = { Torro: progress?.torro_token_set_at, Dolphin: progress?.dolphin_set_at, "FB Tool": progress?.fbtool_set_at };
+  const refused = (source: string, ms = PAUSE_MS) => failed(`${source} не принял ключ`, ms, setAt[source]);
+  const spendSource = dolphin ? "Dolphin" : fbtool ? "FB Tool" : null;
 
   try {
     // ─── Расход Facebook: один источник (Decision 061) ─────────────────────
@@ -404,7 +437,12 @@ export async function ingestForUser(
     const spendAhead = Boolean(torro) && !progress?.torro_backfill_done &&
       (progress?.spend_backfilled_from ?? since) < (progress?.torro_backfilled_from ?? since);
     const spendBackfill = opts.backfill && !progress?.spend_backfill_done && !spendAhead;
-    if (dolphin) {
+    if (spendSource && refused(spendSource)) {
+      // Отозванный ключ не роняет прогон: TG Ads и Torro грузятся. Кабинеты — «не прочитались»,
+      // чтобы автопауза не считала старый расход свежим.
+      result.failedAccounts++;
+      notes.push(`${spendSource} не принял ключ, пробуем раз в 3 часа`);
+    } else if (dolphin) {
       const seen = new Map((await dolphinCabinets(dolphin, today)).map((c) => [c.id, { name: c.name, created: null }]));
       const { allowed, conflicts } = await claimAccounts(userId, seen);
       if (conflicts) { result.conflicts = conflicts; notes.push(`чужих кабинетов: ${conflicts}`); }
@@ -541,9 +579,8 @@ export async function ingestForUser(
     // Упёрлись в лимит — три часа Torro этого баера не трогаем. Иначе прогон раз в
     // 15 минут сам продлевает блокировку: у Артёма 24–26.10.2026 ключ полтора дня
     // отвечал rate_limited на любой запрос. Расход при этом грузится как обычно.
-    const { data: limited } = torro ? await db().from("wh_ingest_runs").select("id").eq("user_id", userId)
-      .ilike("error", "%rate_limited%").gte("started_at", new Date(Date.now() - TORRO_PAUSE_MS).toISOString()).limit(1) : { data: [] };
-    if (torro && limited?.length) notes.push("Torro на паузе: недавно упёрлись в лимит, пробуем раз в 3 часа");
+    const torroWaits = torro && (failed("rate_limited", PAUSE_MS) ? "недавно упёрлись в лимит" : refused("Torro") ? "не принял ключ" : null);
+    if (torroWaits) notes.push(`Torro на паузе: ${torroWaits}, пробуем раз в 3 часа`);
     // Torro — раз в 30 минут (Daniil 26.10.2026): прогон «сегодня» идёт каждые 15 минут
     // ради расхода и алертов, а Torro трогаем только в первой и третьей четверти часа.
     // Пока догружается история Torro — каждый прогон. opts.backfill сам по себе не
@@ -556,7 +593,7 @@ export async function ingestForUser(
     // 13 прошлых дней обновляется раз в 6,5 часа: депы и диалоги доходят задним числом.
     const torroTurn = kind === "today" &&
       ((opts.backfill && !progress?.torro_backfill_done) || Math.floor(new Date().getUTCMinutes() / 15) % 2 === 0);
-    if (torro && !limited?.length && torroTurn) {
+    if (torro && !torroWaits && torroTurn) {
       const t = await ingestTorro(db(), userId, torro.token, torro.buyerId, since, until);
       result.crmRows = t.crmRows;
       const past = shift(today, -(1 + (Math.floor(Date.now() / 1_800_000) % (WINDOW_DAYS - 1))));
@@ -604,6 +641,8 @@ export async function ingestForUser(
     return result;
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
+    const dead = /^(Torro|Dolphin|FB Tool) не принял ключ/.exec(message)?.[1];
+    if (dead && !refused(dead, DAY_MS)) await keyDied(userId, dead, message).catch(() => 0);
     // Прогон с ошибкой обязан остаться в журнале с текстом (Decision 018).
     await db().from("wh_ingest_runs").update({ finished_at: new Date().toISOString(), error: message }).eq("id", runId);
     throw e;

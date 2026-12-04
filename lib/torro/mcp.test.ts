@@ -3,7 +3,7 @@
 // Главное здесь — обход потолка в 100 строк: склеенные части обязаны сойтись
 // с итогом дня, иначе часть цифр потерялась молча.
 import assert from "node:assert/strict";
-import { fetchDay, onlyClicks, rateLimited, timedOut, toCrm, type TorroRow } from "./mcp";
+import { fetchDay, onlyClicks, rateLimited, toCrm, type TorroRow } from "./mcp";
 
 type Args = { group_by: string; country?: string[]; campaign_name?: string[]; ad_name?: string[] };
 
@@ -46,8 +46,8 @@ function fakeTorro(data = ads): typeof fetch {
 const base = { token: "t", buyerId: 1, day: "2026-10-22" };
 
 // Итог дня (первый запрос) разошёлся с частями на delta.
-function skewed(field: string, delta: number): typeof fetch {
-  const real = fakeTorro() as unknown as (u: string, i: { body: string }) => Promise<Response>;
+function skewed(field: string, delta: number, data = ads): typeof fetch {
+  const real = fakeTorro(data) as unknown as (u: string, i: { body: string }) => Promise<Response>;
   let first = true;
   return (async (url: string, init: { body: string }) => {
     const res = await real(url, init);
@@ -89,15 +89,19 @@ assert.equal((await fetchDay(base, "ad_name", skewed("click", -2))).length, 150,
 await assert.rejects(fetchDay(base, "ad_name", skewed("click", -50)), /не сошлись/);
 await assert.rejects(fetchDay(base, "ad_name", skewed("click", 1)), /не сошлись/);
 await assert.rejects(fetchDay(base, "ad_name", skewed("dep_count", -1)), /не сошлись/);
+// Большой день: 5490 кликов, можно обогнать на 1% (01.12.2026 у Артёма 20 штук роняли прогон).
+const big = ads.map((a) => ({ ...a, click: Number(a.click) * 18 }));
+assert.equal((await fetchDay(base, "ad_name", skewed("click", -20, big))).length, 150, "части обогнали итог на 20 кликов из 5490");
+await assert.rejects(fetchDay(base, "ad_name", skewed("click", -80, big)), /не сошлись/);
+await assert.rejects(fetchDay(base, "ad_name", skewed("dep_count", -1, big)), /не сошлись/);
 
 // «Отчёт уже считается» — повторяем, как лимит. Текст — настоящий ответ Torro.
 assert.ok(rateLimited(new Error('Torro: {"error": "Этот отчёт статистики уже считается", "code": "busy", "retry_after": 2}')));
 assert.ok(!rateLimited(new Error("Torro не принял ключ")));
 
-// Тайм-аут Torro — не лимит: связки пропускают объявление, а не ждут. Текст — настоящий ответ.
-const timeout = new Error('Torro: {"error": "Инструмент не ответил за 25 с, ничего не изменено.", "code": "timeout"}');
-assert.ok(timedOut(timeout) && !rateLimited(timeout));
-assert.ok(!timedOut(new Error("Torro недоступен: The operation was aborted due to timeout")));
+// Тайм-аут и «временно недоступна» — не лимит: связки пропускают объявление, а не ждут. Тексты — настоящие ответы.
+assert.ok(!rateLimited(new Error('Torro: {"error": "Инструмент не ответил за 25 с, ничего не изменено.", "code": "timeout"}')));
+assert.ok(!rateLimited(new Error('Torro: {"error": "Статистика временно недоступна. Попробуйте позже."}')));
 
 // Боты Meta из США (Артём, 24.11.2026): 224 кампании и 224 объявления в US, одни клики;
 // в ES — настоящие подписки. Раньше день падал «в стране US больше 100 кампаний» целиком.

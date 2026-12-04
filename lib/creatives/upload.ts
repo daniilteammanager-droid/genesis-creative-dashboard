@@ -1,22 +1,14 @@
-import { S3Client, HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { selfOf, type Profile } from "@/lib/auth/types";
 import { buyerOf } from "@/lib/creatives/code";
 import { getFileBaseName } from "@/lib/creatives/naming";
 import { isFace, setFace, type Face } from "@/lib/creatives/faces";
+import { Bucket, r2, retireOriginal, taken } from "@/lib/creatives/manage";
 
 // Ссылка на загрузку крео в R2 (presigned PUT): файл идёт прямо в R2, мимо Vercel. Сжатие, превью и расшифровку делает
 // отдельный воркер. Общая для Медиатеки (/api/media/upload-url) и AI-доступа (get_media_upload_url, lib/mcp/autoupload.ts).
-
-const s3 = new S3Client({
-  region: "auto",
-  endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-  credentials: {
-    accessKeyId: process.env.R2_ACCESS_KEY_ID!,
-    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
-  },
-});
 
 export const ALLOWED_EXT = /\.(mov|mp4|jpg|jpeg|png|webp)$/i;
 
@@ -72,19 +64,16 @@ export async function recordUpload(who: { userId: string; buyerCode: string | nu
   if (face) await setFace(key, face, who.userId).catch((e) => console.error("Не записано лицо:", e instanceof Error ? e.message : e));
 }
 
-export async function issueUpload(me: Profile, filename: string | undefined, contentType: string | undefined, face: string | undefined, db: SupabaseClient) {
+// Имя занято, а замену не подтвердили (replace) — только exists: ссылки нет, лицо и «кто загрузил» прежние.
+export async function issueUpload(me: Profile, filename: string | undefined, contentType: string | undefined, face: string | undefined, db: SupabaseClient, replace = false) {
   const { key, warning, face: f } = uploadKey(me, filename, face);
-
-  let exists = true;
-  try {
-    await s3.send(new HeadObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key }));
-  } catch {
-    exists = false;
-  }
+  const exists = await taken(key);
+  if (exists && !replace) return { key, exists, warning };
+  if (exists) await retireOriginal(key);
 
   const uploadUrl = await getSignedUrl(
-    s3,
-    new PutObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key, ContentType: contentType || "application/octet-stream" }),
+    r2,
+    new PutObjectCommand({ Bucket, Key: key, ContentType: contentType || "application/octet-stream" }),
     { expiresIn: 600 }
   );
 

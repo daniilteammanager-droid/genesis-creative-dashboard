@@ -9,7 +9,7 @@ import { ingestForUser } from "./ingest";
 export function ingestSoon(userId: string): void {
   after(async () => {
     try {
-      await ingestForUser(userId, "today", { backfill: true });
+      await ingestForUser(userId, "today", { backfill: true, busy: "queue" });
     } catch (e) {
       console.warn("ingestSoon:", e instanceof Error ? e.message : e);
     }

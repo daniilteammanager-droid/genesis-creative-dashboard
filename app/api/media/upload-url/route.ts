@@ -11,8 +11,8 @@ export async function POST(req: Request) {
   try {
     const me = await getSeat();
     if (!me) return NextResponse.json({ error: "Нужно войти" }, { status: 401 });
-    const { filename, contentType, face } = (await req.json()) as { filename?: string; contentType?: string; face?: string };
-    return NextResponse.json(await issueUpload(me, filename, contentType, face, await createClient()));
+    const { filename, contentType, face, overwrite } = (await req.json()) as { filename?: string; contentType?: string; face?: string; overwrite?: boolean };
+    return NextResponse.json(await issueUpload(me, filename, contentType, face, await createClient(), overwrite === true));
   } catch (error) {
     if (error instanceof UploadError) return NextResponse.json({ error: error.message }, { status: 400 });
     console.error(error);

@@ -277,22 +277,24 @@ const saveDraft: Tool = {
 const uploadUrl: Tool = {
   name: "get_media_upload_url",
   title: "Медиатека: загрузить крео",
-  description: "Ссылка, чтобы загрузить файл крео в свою Медиатеку — как загрузка в «Креативах» и «Автозаливе»: файл кладётся в твою папку, лицо обязательно, дальше воркер сожмёт видео, сделает превью и расшифровку. Ссылка живёт 10 минут; загрузить — PUT файла, например: curl -T <файл> -H \"Content-Type: <тип>\" \"<upload_url>\" (Claude Code, Codex, терминал). Имя файла — код крео с расширением (vid-edit-t38-v1-b1-es-es.mp4). exists: true — такой файл уже есть и заменится: спроси человека.",
+  description: "Ссылка, чтобы загрузить файл крео в свою Медиатеку — как загрузка в «Креативах» и «Автозаливе»: файл кладётся в твою папку, лицо обязательно, дальше воркер сожмёт видео, сделает превью и расшифровку. Ссылка живёт 10 минут; загрузить — PUT файла, например: curl -T <файл> -H \"Content-Type: <тип>\" \"<upload_url>\" (Claude Code, Codex, терминал). Имя файла — код крео с расширением (vid-edit-t38-v1-b1-es-es.mp4). Файл с таким именем уже есть — отказ; replace: true заменит его, только если человек согласился.",
   inputSchema: {
     type: "object",
     properties: {
       file_name: { type: "string", description: "Имя файла: код крео и расширение mp4, mov, jpg, jpeg, png или webp." },
       face: { type: "string", enum: ["ROMAN", "RICKY"], description: "Лицо крео." },
       content_type: { type: "string", description: "MIME-тип: video/mp4, video/quicktime, image/jpeg, image/png, image/webp." },
+      replace: { type: "boolean", description: "true — заменить файл с тем же именем. Только с согласия человека." },
     },
     required: ["file_name", "face"],
     additionalProperties: false,
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true, title: "Медиатека: загрузить крео" },
   async run({ me }, a) {
-    const r = await issueUpload(me, str(a.file_name), str(a.content_type) || undefined, str(a.face), warehouse())
+    const r = await issueUpload(me, str(a.file_name), str(a.content_type) || undefined, str(a.face), warehouse(), a.replace === true)
       .catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
-    return { upload_url: r.uploadUrl, key: r.key, exists: r.exists, warning: r.warning, public_url: r.publicUrl, expires_in_min: 10 };
+    if (!r.uploadUrl) throw new ToolError(`Файл ${r.key} уже есть в Медиатеке. Спроси человека: заменить — replace: true (нет такого параметра — переподключи коннектор), оставить — другое имя`);
+    return { upload_url: r.uploadUrl, key: r.key, replaced: r.exists || undefined, warning: r.warning, public_url: r.publicUrl, expires_in_min: 10 };
   },
 };
 

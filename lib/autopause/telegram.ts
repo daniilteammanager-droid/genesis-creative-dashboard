@@ -52,13 +52,17 @@ export const nowLine = (v: Pick<Verdict, "all" | "cps" | "cpd">) => `${money(v.a
 export interface Hit { camp: Camp; verdict: Verdict }
 export type RunKind = "auto" | "suggest" | "dry";
 
+// «Проверен» — только если статус прочитался обратно у каждой выключенной.
+export const metaLine = (unread: number, errors: number) =>
+  unread ? `Статус в Meta не прочитался у ${unread} — проверь в Ads Manager.` : errors ? "" : "Статус в Meta проверен: PAUSED у всех.";
+
 export function pausedText(items: Hit[], kind: RunKind, dataAsOf: string | null, o: { status?: string; watchRuns: number }): string {
   const title = kind === "auto" ? `⏸ Автопауза · выключено ${items.length}` : kind === "suggest"
     ? `💡 Автопауза · предлагаю выключить ${items.length}` : `◎ Пробный прогон · выключил бы ${items.length}`;
-  const blocks = GEOS.map((g) => {
+  const blocks = [...GEOS, null].map((g) => {
     const list = items.filter((i) => i.camp.geo === g);
     if (!list.length) return "";
-    return `<b>${GEO_NAME[g]}</b>\n` + list.map(({ camp, verdict: v }) =>
+    return `<b>${g ? GEO_NAME[g] : "Без гео"}</b>\n` + list.map(({ camp, verdict: v }) =>
       `• ${head(camp)}\n  ${factText(v.hit!.rule, v.hit!.sums)} · ${esc(short(v.hit!.rule))}`).join("\n");
   }).filter(Boolean);
   const tail = kind === "auto"

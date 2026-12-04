@@ -90,8 +90,12 @@ export async function deleteTgadsKey(userId: string, id: string): Promise<void> 
   }
 }
 
-export async function markTgadsKey(id: string, error: string | null): Promise<void> {
+// true — ключ умер именно сейчас: об этом говорят в Telegram один раз, как о ключе Meta.
+export async function markTgadsKey(id: string, error: string | null): Promise<boolean> {
+  const { data: prev } = await warehouse().from("tgads_keys").select("last_error").eq("id", id).maybeSingle();
   await warehouse().from("tgads_keys")
     .update(error ? { last_error: error.slice(0, 300) } : { last_error: null, last_ok_at: new Date().toISOString() })
     .eq("id", id);
+  const dead = (e: string | null | undefined) => Boolean(e?.includes("не принял ключ"));
+  return dead(error) && !dead(prev?.last_error as string | null);
 }

@@ -98,17 +98,16 @@ export default function CreativeUploadModal({
       const res = await fetch("/api/media/upload-url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: item.name, contentType: item.file.type, face }),
+        body: JSON.stringify({ filename: item.name, contentType: item.file.type, face, overwrite }),
       });
       const data = (await res.json()) as { uploadUrl?: string; key?: string; exists?: boolean; warning?: string; error?: string };
-      if (!res.ok || !data.uploadUrl) throw new Error(data.error ?? "Не удалось получить ссылку на загрузку");
-
       if (data.warning) patch(item.id, { warning: data.warning });
 
       if (data.exists && !overwrite) {
         patch(item.id, { status: "exists" });
         return false;
       }
+      if (!res.ok || !data.uploadUrl) throw new Error(data.error ?? "Не удалось получить ссылку на загрузку");
 
       patch(item.id, { status: "uploading", progress: 0 });
       await uploadWithProgress(data.uploadUrl, item.file, (pct) => patch(item.id, { progress: pct }));

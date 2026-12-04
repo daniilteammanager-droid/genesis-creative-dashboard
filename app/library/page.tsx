@@ -172,7 +172,8 @@ export default function Home() {
   // of the up-to-10-minute Cache-Control on /api/media (fine for the initial page load).
   const loadMedia = useCallback(async (fresh = false) => {
     try {
-      const url = fresh ? `/api/media?_=${Date.now()}` : "/api/media";
+      // Медиатеке нужны лицо и папка файла — их отдаёт for=library; владельцу и тимлиду это тот же полный список.
+      const url = fresh ? `/api/media?${isBuyer ? "" : "for=library&"}_=${Date.now()}` : "/api/media";
       const res = await fetch(url, fresh ? { cache: "no-store" } : undefined);
       if (!res.ok) throw new Error(`Media: ошибка сети ${res.status}`);
       const data = await res.json();
@@ -182,7 +183,7 @@ export default function Home() {
     } finally {
       setMediaLoading(false);
     }
-  }, []);
+  }, [isBuyer]);
 
   const loadMatchSuffixes = useCallback(async () => {
     if (!isSupabaseConfigured) return;
@@ -437,7 +438,7 @@ export default function Home() {
 
                   {/* Медиатека легаси — вся команда, баеру не показываем: его — в Креативах (Decision 077). */}
                   {!isBuyer && <button
-                    onClick={() => setShowLibrary(true)}
+                    onClick={() => { setShowLibrary(true); loadMedia(true); }}
                     className="btn"
                   >
                     <Icon name="folder" />Медиатека

@@ -1,4 +1,4 @@
-import { warehouse } from "@/lib/warehouse/read";
+import { selectAll, warehouse } from "@/lib/warehouse/read";
 import { loadCampaignDays } from "@/lib/warehouse/campaignDays";
 import { mskDay } from "@/lib/day";
 import type { Profile } from "@/lib/auth/types";
@@ -8,6 +8,12 @@ import { DEFAULT_RULES, cleanRules, daysFrom, geoCode, geoOf, nameDate, type Day
 // чьё смотреть, решает роут или инструмент AI-доступа (seatFor в run.ts).
 
 const db = () => warehouse();
+// База не ответила — ошибка, а не «пусто»: пустые настройки при сохранении стёрли бы правила и исключения баера,
+// а забытое «Оставить» выключило бы кампанию. Прогон прервётся, никого не тронув, и повторится следующим кроном.
+const must = <T>(r: { data: T; error: { message: string } | null }): T => {
+  if (r.error) throw new Error(`База не ответила: ${r.error.message}`);
+  return r.data;
+};
 
 import type { CampLike, Exception } from "./rules";
 export type { Exception };
@@ -36,7 +42,7 @@ export const DEFAULTS = (userId: string): Settings => ({
 });
 
 export async function loadSettings(userId: string): Promise<Settings> {
-  const { data } = await db().from("autopause_settings").select("*").eq("user_id", userId).maybeSingle();
+  const data = must(await db().from("autopause_settings").select("*").eq("user_id", userId).maybeSingle());
   return data ? { ...DEFAULTS(userId), ...(data as Settings) } : DEFAULTS(userId);
 }
 
@@ -93,8 +99,7 @@ export async function listEvents(userId: string, since: string, limit = 300): Pr
 // ─── Наблюдение после паузы и вопросы ────────────────────────────────────────────────────────────
 export interface Watch { user_id: string; campaign_id: string; account_id: string; name: string; rule_id: string; why: string | null; paused_at: string; runs_left: number; snapshot: Day | null }
 export async function listWatch(userId: string): Promise<Watch[]> {
-  const { data } = await db().from("autopause_watch").select("*").eq("user_id", userId).order("paused_at", { ascending: false });
-  return (data ?? []) as Watch[];
+  return (must(await db().from("autopause_watch").select("*").eq("user_id", userId).order("paused_at", { ascending: false })) ?? []) as Watch[];
 }
 
 export interface Question {
@@ -103,8 +108,7 @@ export interface Question {
   messages: { chat_id: number; message_id: number }[]; created_at: string;
 }
 export async function listQuestions(userId: string, statuses: Question["status"][]): Promise<Question[]> {
-  const { data } = await db().from("autopause_questions").select("*").eq("user_id", userId).in("status", statuses).order("created_at", { ascending: false }).limit(200);
-  return (data ?? []) as Question[];
+  return (must(await db().from("autopause_questions").select("*").eq("user_id", userId).in("status", statuses).order("created_at", { ascending: false }).limit(200)) ?? []) as Question[];
 }
 
 // ─── Кампании и их дни из склада ────────────────────────────────────────────────────────────────
@@ -115,11 +119,9 @@ const num = (v: unknown) => { const n = typeof v === "number" ? v : parseFloat(S
 
 // Кабинеты баера: все и живые (ACTIVE). Забаненные и пропавшие автопауза не трогает.
 export async function scopeOf(userId: string): Promise<Scope> {
-  const { data: own } = await db().from("wh_account_owners").select("account_id").eq("owner_user_id", userId);
+  const own = must(await db().from("wh_account_owners").select("account_id").eq("owner_user_id", userId));
   const accounts = (own ?? []).map((r) => r.account_id as string);
-  const { data: states } = accounts.length
-    ? await db().from("wh_cabinet_states").select("account_id, name, status").in("account_id", accounts)
-    : { data: [] };
+  const states = accounts.length ? must(await db().from("wh_cabinet_states").select("account_id, name, status").in("account_id", accounts)) : [];
   const live = (states ?? []).filter((s) => s.status === "ACTIVE");
   return { accounts, live: live.map((s) => s.account_id as string), liveNames: new Map(live.map((s) => [s.account_id as string, (s.name as string) ?? s.account_id])) };
 }
@@ -128,26 +130,39 @@ export async function scopeOf(userId: string): Promise<Scope> {
 // Цифры по дням — общая loadCampaignDays (как кампания в Live Manager; её же берёт get_campaigns). buyer — владелец
 // кабинетов: видимость — его.
 export async function loadCamps(buyer: Profile, scope: Scope, settings: Pick<Settings, "day_by">, extra: string[] = [], today = mskDay()): Promise<Camp[]> {
-  const ids = new Set(extra);
-  if (scope.live.length) {
-    const { data } = await db().from("wh_entities").select("entity_id")
-      .eq("level", "campaign").eq("source", "meta").eq("status", "ACTIVE").eq("missing", false).in("account_id", scope.live);
-    for (const r of data ?? []) ids.add(r.entity_id as string);
-  }
-  const list = [...ids].filter((id) => /^\d+$/.test(id));
+  const active = scope.live.length ? must(await db().from("wh_entities").select("entity_id")
+    .eq("level", "campaign").eq("source", "meta").eq("status", "ACTIVE").eq("missing", false).in("account_id", scope.live)) ?? [] : [];
+  const list = [...new Set([...extra, ...active.map((r) => r.entity_id as string)])].filter((id) => /^\d+$/.test(id));
   if (!list.length) return [];
   // ponytail: история кампании — 120 дней; дольше кампании не живут
-  const rows = await loadCampaignDays(buyer, list, shiftDay(today, -120), today);
+  const since = shiftDay(today, -120);
+  const rows = await loadCampaignDays(buyer, list, since, today);
+  if (active.length && !rows.length) throw new Error("База не отдала кампании");
+  const kept = await listQuestions(buyer.id, ["kept"]);
+  const idsOf = await idsByName([...new Set(rows.filter((c) => geoOf(c.name)).map((c) => c.name))], scope.accounts, since);
   return rows.map((c) => {
     const byDate = new Map(c.days.map((d) => [d.date, { spend: d.spend, sub: d.subs, dia: d.dialogs, rev: d.revenue }]));
     const firstSpend = c.days.find((d) => d.spend > 0)?.date ?? null;
     const fromName = nameDate(c.name, today);
     const start = settings.day_by === "name" ? fromName ?? firstSpend : firstSpend ?? fromName;
     return {
-      id: c.id, name: c.name, accountId: c.accountId ?? "", geo: geoOf(c.name), cc: geoCode(c.name), text: textOf(c.topAd),
+      id: c.id, name: c.name, accountId: c.accountId ?? "", geo: geoOf(c.name), twin: [...(idsOf.get(c.name) ?? [])].some((id) => id !== c.id),
+      kept: kept.filter((q) => q.campaign_id === c.id).map((q) => q.rule_id), cc: geoCode(c.name), text: textOf(c.topAd),
       status: c.status ?? "", createdAt: c.createdAt, start, days: start ? daysFrom(start, today, byDate) : [],
     };
   });
+}
+
+// Имя → кампании баера с расходом под этим именем (b1 запускал одинаковые в один день).
+async function idsByName(names: string[], accounts: string[], since: string): Promise<Map<string, Set<string>>> {
+  const mine = new Set(accounts), out = new Map<string, Set<string>>();
+  for (let i = 0; i < names.length; i += 100) {
+    const rows = await selectAll<{ campaign_id: string; campaign_name: string; account_id: string }>((from, to) => db().from("wh_campaign_days")
+      .select("campaign_id, campaign_name, account_id").in("campaign_name", names.slice(i, i + 100)).gte("date", since).gt("spend", 0)
+      .order("date").order("campaign_id").range(from, to));
+    for (const r of rows) if (mine.has(r.account_id)) out.set(r.campaign_name, (out.get(r.campaign_name) ?? new Set()).add(r.campaign_id));
+  }
+  return out;
 }
 
 // Номер текста из имени объявления: «vid-storytell-t33-v60-b1-es» → «t33».
@@ -160,18 +175,24 @@ export function shiftDay(d: string, n: number): string {
 export { judge, type Judged, type Skip } from "./rules";
 
 // Когда склад последний раз удачно забрал расход и Torro баера: без свежего Torro правило «нет подписок» выключило бы всё.
-export async function freshness(userId: string, now = new Date()): Promise<{ spendAt: string | null; torroAt: string | null; problem: string | null }> {
-  const { data } = await db().from("wh_ingest_runs").select("started_at, finished_at, crm_rows, failed_accounts, error")
+export async function freshness(userId: string, now = new Date()) {
+  const { data } = await db().from("wh_ingest_runs").select("finished_at, crm_rows, failed_accounts, error, note")
     .eq("user_id", userId).eq("kind", "today").order("started_at", { ascending: false }).limit(12);
-  const runs = (data ?? []) as { started_at: string; finished_at: string | null; crm_rows: number | null; failed_accounts: number | null; error: string | null }[];
+  return freshOf((data ?? []) as IngestRun[], now);
+}
+export interface IngestRun { finished_at: string | null; crm_rows: number | null; failed_accounts: number | null; error: string | null; note: string | null }
+export function freshOf(runs: IngestRun[], now: Date): { spendAt: string | null; torroAt: string | null; problem: string | null } {
   const ok = runs.filter((r) => r.finished_at && !r.error);
   const spendAt = ok[0]?.finished_at ?? null;
+  // Именно с цифрами: в каждой загрузке Torro есть и прошлый день, пустая — значит, Torro ничего не отдал, а не «подписок нет».
   const torroAt = ok.find((r) => (r.crm_rows ?? 0) > 0)?.finished_at ?? null;
+  // Torro грузится через прогон, поэтому причина — не в последнем: ключ не принят или пауза после лимита.
+  const torroWhy = runs.map((r) => (r.error?.includes("Torro") ? r.error : /Torro на паузе[^;]*/.exec(r.note ?? "")?.[0])).find(Boolean);
   const age = (t: string | null) => (t ? (now.getTime() - Date.parse(t)) / 60000 : Infinity);
   const last = runs[0];
   const problem = age(spendAt) > 40 ? `расход не обновлялся ${spendAt ? `с ${hm(spendAt)}` : "давно"}${last?.error ? ` — ${last.error.slice(0, 160)}` : ""}`
     : (last?.failed_accounts ?? 0) > 0 ? `не прочитались кабинеты: ${last.failed_accounts} — ключ Meta?`
-      : age(torroAt) > 70 ? `Torro не обновлялся ${torroAt ? `с ${hm(torroAt)}` : "давно"}${last?.error ? ` — ${last.error.slice(0, 160)}` : ""}`
+      : age(torroAt) > 70 ? `Torro не обновлялся ${torroAt ? `с ${hm(torroAt)}` : "давно"}${torroWhy ? ` — ${torroWhy.slice(0, 160)}` : ""}`
         : null;
   return { spendAt, torroAt, problem };
 }
@@ -186,7 +207,7 @@ export function mayManage(me: Profile, buyerId: string): boolean {
 // ─── Состояние страницы ─────────────────────────────────────────────────────────────────────────
 // Кампании уходят с днями открута: таблицу «Сейчас по правилам» страница считает сама — по сохранённым правилам
 // или по черновику — тем же judge, что прогон.
-export interface PageCamp { id: string; name: string; accountId: string; geo: Camp["geo"]; cc: string; text: string | null; createdAt: string | null; start: string | null; days: Day[] }
+export interface PageCamp { id: string; name: string; accountId: string; geo: Camp["geo"]; twin?: boolean; kept?: string[]; cc: string; text: string | null; createdAt: string | null; start: string | null; days: Day[] }
 export interface PageState {
   settings: Settings;
   fresh: { spendAt: string | null; torroAt: string | null; problem: string | null };
@@ -213,7 +234,7 @@ export async function stateFor(buyer: Profile, days = 7): Promise<PageState> {
     settings, fresh,
     cabinets: scope.live.map((id) => ({ id, name: scope.liveNames.get(id) ?? id })),
     camps: camps.filter((c) => c.status === "ACTIVE" && live.has(c.accountId))
-      .map(({ id, name, accountId, geo, cc, text, createdAt, start, days: d }) => ({ id, name, accountId, geo, cc, text, createdAt, start, days: d })),
+      .map(({ id, name, accountId, geo, twin, kept, cc, text, createdAt, start, days: d }) => ({ id, name, accountId, geo, twin, kept, cc, text, createdAt, start, days: d })),
     watch: watch.map((w) => ({ ...w, now: (() => { const c = camps.find((x) => x.id === w.campaign_id); return c ? sum(c.days) : null; })() })),
     questions: questions.map(({ id, campaign_id, name, rule_id, text, created_at }) => ({ id, campaign_id, name, rule_id, text, created_at })),
     events,

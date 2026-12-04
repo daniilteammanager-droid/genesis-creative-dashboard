@@ -7,7 +7,7 @@ import {
 } from "@aws-sdk/client-s3";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Profile } from "@/lib/auth/types";
-import { Bucket, dropDerived, objectExists, r2 } from "./manage";
+import { Bucket, r2, retireOriginal, taken } from "./manage";
 import { UploadError, recordUpload, uploadKey, uploader } from "./upload";
 
 // Импорт крео в Медиатеку по ссылке (import_media_from_url, Артём 28.11.2026): файл качает сервер и потоком кладёт в R2
@@ -169,7 +169,7 @@ export async function toR2(body: AsyncIterable<Buffer>, key: string, fileName: s
 // replace — заменить файл, который уже есть под этим именем (спросив человека).
 export async function importFromUrl(me: Profile, url: string, fileName: string | undefined, face: string | undefined, replace: boolean, db: SupabaseClient) {
   const { key, warning, face: f } = uploadKey(me, fileName, face);
-  const exists = await objectExists(key);
+  const exists = await taken(key);
   if (exists && !replace) throw new ImportError(`Файл ${key} уже есть в Медиатеке — чтобы заменить, нужен replace: true (спроси человека)`);
   const signal = AbortSignal.timeout(DEADLINE_MS);
   const res = await open(directUrl(url), signal);
@@ -180,7 +180,7 @@ export async function importFromUrl(me: Profile, url: string, fileName: string |
     if (signal.aborted) throw new ImportError(`Не скачалось за ${DEADLINE_MS / 60_000} минуты — источник медленный или файл большой`);
     throw e;
   });
-  if (exists) await dropDerived(key);
+  if (exists) await retireOriginal(key);
   await recordUpload(uploader(me), key, f, db);
   return { key, bytes, replaced: exists, warning, publicUrl: `${process.env.R2_PUBLIC_URL}/${key}` };
 }

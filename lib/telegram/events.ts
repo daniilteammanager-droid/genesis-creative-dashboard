@@ -19,7 +19,7 @@ export const EVENTS: TelegramEvent[] = [
   { key: "autocheck", label: "Чек по расписанию", hint: "живой чек за сегодня в выбранное время", ready: true },
   { key: "daily_summary", label: "Сводка за вчера", hint: "по будням в 09:00 МСК: вчера по лицам, площадкам и странам, по баерам, блокировки и отклонения; в понедельник — пятница, суббота, воскресенье и неделя — владельцу и тимлиду", ready: true, roles: ["main", "teamlead"] },
   { key: "autoupload", label: "Автозалив", hint: "ход и итог заливки", ready: false },
-  { key: "connection_broken", label: "Слетевшие подключения", hint: "аккаунт FB Tool разлогинился или снова в строю, ключ Meta перестал работать", ready: true },
+  { key: "connection_broken", label: "Слетевшие подключения", hint: "ключ Meta, Telegram Ads, Dolphin, FB Tool или Torro перестал работать, аккаунт FB Tool разлогинился или снова в строю", ready: true },
   { key: "test_limit", label: "Крео за границей теста", hint: "крео без депов потратило 2,5 × целевой цены депа страны и ещё крутится", ready: true },
   { key: "ai_analysis", label: "AI-разбор крео", hint: "почему крео не взлетело или что сработало: когда прошло границу теста и когда дало первые депы", ready: true },
   { key: "tasks", label: "Задачи", hint: "в 10:00 МСК — сроки на сегодня и просроченное; и когда тебе поручили задачу на общем холсте", ready: true },

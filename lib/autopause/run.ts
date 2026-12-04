@@ -10,7 +10,7 @@ import {
   type ApEvent, type Camp, type Exception, type Judged, type RunSummary, type Settings,
 } from "./store";
 import {
-  apSend, closeQuestionMessages, errorText, flushOutbox, nowLine, pausedText, questionText, returnedText, rulesText,
+  apSend, closeQuestionMessages, errorText, flushOutbox, metaLine, nowLine, pausedText, questionText, returnedText, rulesText,
   type Hit, type Returned, type RunKind,
 } from "./telegram";
 
@@ -46,15 +46,16 @@ async function statusNow(owner: Profile, camps: { id: string; accountId: string 
 }
 
 // Пауза или запуск с проверкой статуса обратно. Возвращает по кампании: получилось и что сейчас в Meta.
+const UNREAD = "не прочитался";
 async function setStatus(owner: Profile, camps: Camp[], active: boolean): Promise<Map<string, { ok: boolean; status: string; error?: string }>> {
   const out = new Map<string, { ok: boolean; status: string; error?: string }>();
   if (!camps.length) return out;
   const res = await applyLive(owner, camps.map(itemOf), { kind: "status", active });
   const back = await statusNow(owner, camps.filter((c) => res.find((r) => r.id === c.id)?.ok));
   for (const r of res) {
-    const status = back.by.get(r.id) ?? "?";
+    const status = back.by.get(r.id) ?? UNREAD;
     const want = active ? "ACTIVE" : "PAUSED";
-    out.set(r.id, r.ok ? { ok: status === want || status === "?", status, ...(status !== want && status !== "?" ? { error: `в Meta сейчас ${status}` } : {}) } : { ok: false, status: "", error: r.error });
+    out.set(r.id, r.ok ? { ok: status === want || status === UNREAD, status, ...(status !== want && status !== UNREAD ? { error: `в Meta сейчас ${status}` } : {}) } : { ok: false, status: "", error: r.error });
   }
   return out;
 }
@@ -87,14 +88,11 @@ export async function runFor(buyer: Profile, o: { dry?: boolean; actor?: Profile
   const judged = camps.filter((c) => c.status === "ACTIVE" && live.has(c.accountId)).map((c) => judge(c, s, now, today));
   report.checked = judged.length;
 
-  // Вопросы: «Оставить» на этом правиле — молчим, пока не нарушит другое правило или другую ступень.
-  const qs = await listQuestions(buyer.id, ["open", "kept"]);
-  const kept = new Map(qs.filter((q) => q.status === "kept").map((q) => [`${q.campaign_id}|${q.rule_id}`, q]));
-  const open = new Map(qs.filter((q) => q.status === "open").map((q) => [q.campaign_id, q]));
+  const open = new Map((await listQuestions(buyer.id, ["open"])).map((q) => [q.campaign_id, q]));
   const toPause: Judged<Camp>[] = [], toAsk: Judged<Camp>[] = [];
   for (const j of judged) {
     const hit = j.verdict?.hit;
-    if (!hit || kept.has(`${j.camp.id}|${hit.rule.id}`)) continue;
+    if (!hit) continue;
     if (j.verdict!.ask) { if (open.get(j.camp.id)?.rule_id !== hit.rule.id) toAsk.push(j); }
     else toPause.push(j);
   }
@@ -111,11 +109,14 @@ export async function runFor(buyer: Profile, o: { dry?: boolean; actor?: Profile
 
   // ─── Выключения ─────────────────────────────────────────────────────────────────────────────────
   const events: ApEvent[] = [];
-  let pausedHits: Hit[] = [];
+  let pausedHits: Hit[] = [], unread = 0;
   if (kind === "auto" && toPause.length) {
-    // Живой статус перед паузой: склад отстаёт до часа — уже выключенное руками не трогаем.
+    // Живой статус перед паузой: склад отстаёт до часа — уже выключенное руками не трогаем. Не прочитался — тоже:
+    // иначе выключенная человеком попала бы в наблюдение и потом включилась сама.
     const before = await statusNow(buyer, toPause.map((j) => j.camp));
-    const really = toPause.filter((j) => (before.by.get(j.camp.id) ?? "ACTIVE") === "ACTIVE");
+    const really = toPause.filter((j) => before.by.get(j.camp.id) === "ACTIVE");
+    const skipped = toPause.filter((j) => !before.by.has(j.camp.id)).length;
+    if (skipped) report.errors.push(`не прочитался статус в Meta, не выключал: ${skipped}${before.errors.length ? ` — ${before.errors.join("; ")}` : ""}`);
     const res = await setStatus(buyer, really.map((j) => j.camp), false);
     for (const j of really) {
       const r = res.get(j.camp.id)!;
@@ -125,6 +126,7 @@ export async function runFor(buyer: Profile, o: { dry?: boolean; actor?: Profile
         before: { status: "ACTIVE" }, after: { status: r.status || null }, actor_id: o.actor?.id ?? null, ok: r.ok });
       if (r.ok) {
         report.paused.push(line(j));
+        if (r.status === UNREAD) unread++;
         pausedHits.push({ camp: j.camp, verdict: j.verdict! });
         if (s.watch_runs > 0) await db().from("autopause_watch").upsert({
           user_id: buyer.id, campaign_id: j.camp.id, account_id: j.camp.accountId, name: j.camp.name, rule_id: hit.rule.id,
@@ -165,32 +167,38 @@ export async function runFor(buyer: Profile, o: { dry?: boolean; actor?: Profile
   // ─── Наблюдение после паузы: прошли правила — включаем обратно ─────────────────────────────────
   const back: Returned[] = [];
   const toReturn: { w: (typeof watch)[number]; camp: Camp; j: Judged<Camp> }[] = [];
-  for (const w of watch) {
+  const drop = async (id: string) => { if (!o.dry) await db().from("autopause_watch").delete().eq("user_id", buyer.id).eq("campaign_id", id); };
+  const spend = async (w: (typeof watch)[number]) => {
+    if (w.runs_left <= 1) await drop(w.campaign_id);
+    else if (!o.dry) await db().from("autopause_watch").update({ runs_left: w.runs_left - 1 }).eq("user_id", buyer.id).eq("campaign_id", w.campaign_id);
+  };
+  // Выключенная в этом же прогоне начинает наблюдение заново — её строка уже новая.
+  const held = watch.filter((w) => !report.paused.some((p) => p.id === w.campaign_id));
+  // Статус — из Meta сейчас: склад отстаёт до часа и показывал только что выключенную активной.
+  const inMeta = o.dry ? null : await statusNow(buyer, held.map((w) => ({ id: w.campaign_id, accountId: w.account_id })));
+  for (const w of held) {
     const camp = camps.find((c) => c.id === w.campaign_id);
-    // Пропала или её уже включили руками — наблюдать нечего.
-    if (!camp || camp.status === "ACTIVE") { if (!o.dry) await db().from("autopause_watch").delete().eq("user_id", buyer.id).eq("campaign_id", w.campaign_id); continue; }
+    const status = inMeta ? inMeta.by.get(w.campaign_id) : camp?.status;
+    // Срок вышел (автопауза стояла выключенной — старую кампанию не включаем), пропала, кабинет не живой или статус сменил человек.
+    const late = now.getTime() - Date.parse(w.paused_at) > (s.watch_runs * s.freq_min + 60) * 60_000;
+    if (late || !camp || !live.has(camp.accountId) || (status && status !== "PAUSED")) { await drop(w.campaign_id); continue; }
     const j = judge(camp, s, now, today);
-    if (j.verdict && !j.verdict.hit) toReturn.push({ w, camp, j });
-    else if (!o.dry) {
-      if (w.runs_left <= 1) await db().from("autopause_watch").delete().eq("user_id", buyer.id).eq("campaign_id", w.campaign_id);
-      else await db().from("autopause_watch").update({ runs_left: w.runs_left - 1 }).eq("user_id", buyer.id).eq("campaign_id", w.campaign_id);
-    }
+    if (status && j.verdict && !j.verdict.hit) toReturn.push({ w, camp, j });
+    else await spend(w);
   }
   if (toReturn.length && kind !== "suggest") {
     if (o.dry) for (const r of toReturn) back.push({ camp: r.camp, verdict: r.j.verdict!, pausedAt: mskHm(r.w.paused_at), ruleId: r.w.rule_id, why: r.w.why, status: "" });
     else {
-      const before = await statusNow(buyer, toReturn.map((r) => r.camp));
-      const ready = toReturn.filter((r) => (before.by.get(r.camp.id) ?? "PAUSED") === "PAUSED");
-      const res = await setStatus(buyer, ready.map((r) => r.camp), true);
-      for (const r of ready) {
+      const res = await setStatus(buyer, toReturn.map((r) => r.camp), true);
+      for (const r of toReturn) {
         const x = res.get(r.camp.id)!;
         events.push({ user_id: buyer.id, kind: x.ok ? "returned" : "error", campaign_id: r.camp.id, account_id: r.camp.accountId, name: r.camp.name, rule_id: r.w.rule_id,
           why: `${nowLine(r.j.verdict!)} — правила проходит${x.ok ? "" : ` — не включилась: ${x.error}`}`, before: { status: "PAUSED" }, after: { status: x.status || null },
           actor_id: o.actor?.id ?? null, ok: x.ok });
         if (x.ok) {
           back.push({ camp: r.camp, verdict: r.j.verdict!, pausedAt: mskHm(r.w.paused_at), ruleId: r.w.rule_id, why: r.w.why, status: x.status });
-          await db().from("autopause_watch").delete().eq("user_id", buyer.id).eq("campaign_id", r.camp.id);
-        } else report.errors.push(`${r.camp.name} — ${x.error}`);
+          await drop(r.camp.id);
+        } else { report.errors.push(`${r.camp.name} — ${x.error}`); await spend(r.w); }
       }
     }
     report.returned = back.map((b) => ({ id: b.camp.id, name: b.camp.name }));
@@ -201,7 +209,7 @@ export async function runFor(buyer: Profile, o: { dry?: boolean; actor?: Profile
   const asOf = report.dataAsOf;
   if (tgOn && (!o.dry || o.notifyDry)) {
     if (pausedHits.length) await apSend(buyer.id, "autopause_paused", pausedText(pausedHits, kind, asOf, {
-      watchRuns: s.watch_runs, status: kind === "auto" ? (report.errors.length ? "" : "Статус в Meta проверен: PAUSED у всех.") : undefined,
+      watchRuns: s.watch_runs, status: metaLine(unread, report.errors.length),
     }));
     if (back.length) await apSend(buyer.id, "autopause_resumed", returnedText(back, kind));
     if (report.errors.length && !o.dry) await apSend(buyer.id, "autopause_error", errorText(report.errors.map(escapeHtml), null));
@@ -270,6 +278,7 @@ export async function answerQuestion(id: string, actor: Profile, choice: "pause"
     await closeQuestionMessages(q, `✅ Оставлена · ${escapeHtml(stamp)}`);
     return "Оставлена. Спросим снова только при новом нарушении.";
   }
+  const s = await loadSettings(q.user_id);
   const camp = { id: q.campaign_id as string, accountId: q.account_id as string } as Camp;
   const before = await statusNow(buyer, [camp]);
   if (before.by.get(camp.id) && before.by.get(camp.id) !== "ACTIVE") {
@@ -281,12 +290,11 @@ export async function answerQuestion(id: string, actor: Profile, choice: "pause"
   await logEvents([{ user_id: q.user_id, kind: r.ok ? "paused" : "error", campaign_id: q.campaign_id, account_id: q.account_id, name: q.name, rule_id: q.rule_id,
     why: r.ok ? "выключена по ответу на вопрос" : `не выключилась: ${r.error}`, before: { status: "ACTIVE" }, after: { status: r.status || null }, actor_id: actor.id, ok: r.ok }]);
   if (!r.ok) return `Meta не выключила: ${r.error}`;
-  const s = await loadSettings(q.user_id);
   if (s.watch_runs > 0) await db().from("autopause_watch").upsert({ user_id: q.user_id, campaign_id: q.campaign_id, account_id: q.account_id, name: q.name,
     rule_id: q.rule_id, why: "по ответу на вопрос", paused_at: now, runs_left: s.watch_runs, snapshot: null });
   await db().from("autopause_questions").update({ status: "paused", answered_by: actor.id, answered_at: now }).eq("id", id);
   await closeQuestionMessages(q, `⏸ Выключена · ${escapeHtml(stamp)}`);
-  return "Выключена, статус в Meta — PAUSED";
+  return `Выключена, статус в Meta — ${r.status}`;
 }
 
 // «Вернуть» из наблюдения — руками, сразу.

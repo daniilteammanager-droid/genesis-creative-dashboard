@@ -27,7 +27,7 @@ export async function GET(req: Request) {
   try {
     const who = me.role === "buyer" ? me.id : p.get("buyer");
     if (p.get("refresh") === "1" && who) {
-      await ingestForUser(who, "today").catch((e) => console.warn("refresh:", e instanceof Error ? e.message : e));
+      await ingestForUser(who, "today", { busy: "join" }).catch((e) => console.warn("refresh:", e instanceof Error ? e.message : e));
     }
     return NextResponse.json(await loadReportTree(me, since, until, p.get("buyer") ?? undefined));
   } catch (e) {
