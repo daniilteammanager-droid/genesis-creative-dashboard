@@ -245,29 +245,43 @@ export interface LinkRow { id: string; chat_id: number; thread_id: number | null
 // event — какое уведомление: у него может быть своя тема группы (topics). Тема не принимает (удалили, закрыли) —
 // уведомление уходит в тему привязки, удалённая тема забывается; сама привязка при этом жива.
 // ids — куда сложить отправленные сообщения ({chat_id, message_id}), чтобы потом их поправить.
+// Сбой одного чата (429, 5xx, обрыв сети) не останавливает остальные; не ушло никуда — ошибка идёт дальше, вызывающий повторит.
 export async function sendToLinks(links: LinkRow[], text: Message, extra: Record<string, unknown> = {}, event?: string,
-  ids?: { chat_id: number; message_id: number }[]) {
+  ids?: { chat_id: number; message_id: number }[]): Promise<number> {
+  let sent = 0, failed: unknown;
+  for (const l of links) {
+    try {
+      sent += await sendToLink(l, text, extra, event, ids);
+    } catch (e) {
+      failed = e;
+      console.warn("telegram: чат пропущен:", e instanceof Error ? e.message : e);
+    }
+  }
+  if (!sent && failed) throw failed;
+  return sent;
+}
+
+async function sendToLink(l: LinkRow, text: Message, extra: Record<string, unknown>, event?: string,
+  ids?: { chat_id: number; message_id: number }[]): Promise<number> {
   let sent = 0;
   const got = (chat_id: number, message_id: number | undefined) => { sent++; if (ids && message_id) ids.push({ chat_id, message_id }); };
-  for (const l of links) {
-    const topic = event ? l.topics?.[event] : undefined;
-    const thread = topic ?? l.thread_id;
-    try {
-      got(l.chat_id, await deliver(l.chat_id, text, thread, extra));
-    } catch (e) {
-      if (!(e instanceof TelegramError)) throw e;
-      if (e.migrateTo) {
-        await moveChat(l.chat_id, e.migrateTo);
-        got(e.migrateTo, await deliver(e.migrateTo, text, thread, extra));
-      } else if (topic !== undefined && e.code === 400) {
-        if (/thread not found|TOPIC_DELETED/i.test(e.message)) await forgetTopic(l.chat_id, topic);
-        sent += await sendToLinks([{ ...l, topics: null }], text, extra, undefined, ids);
-      } else if (e.code === 403 || /chat not found|thread not found/i.test(e.message)) {
-        // Мёртвая привязка: бота выгнали, заблокировали или тему удалили.
-        await deleteLinksById([l.id]);
-      } else {
-        throw e;
-      }
+  const topic = event ? l.topics?.[event] : undefined;
+  const thread = topic ?? l.thread_id;
+  try {
+    got(l.chat_id, await deliver(l.chat_id, text, thread, extra));
+  } catch (e) {
+    if (!(e instanceof TelegramError)) throw e;
+    if (e.migrateTo) {
+      await moveChat(l.chat_id, e.migrateTo);
+      got(e.migrateTo, await deliver(e.migrateTo, text, thread, extra));
+    } else if (topic !== undefined && e.code === 400) {
+      if (/thread not found|TOPIC_DELETED/i.test(e.message)) await forgetTopic(l.chat_id, topic);
+      sent += await sendToLink({ ...l, topics: null }, text, extra, undefined, ids);
+    } else if (e.code === 403 || /chat not found|thread not found/i.test(e.message)) {
+      // Мёртвая привязка: бота выгнали, заблокировали или тему удалили.
+      await deleteLinksById([l.id]);
+    } else {
+      throw e;
     }
   }
   return sent;

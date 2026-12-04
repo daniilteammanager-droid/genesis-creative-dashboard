@@ -1,7 +1,6 @@
 import { warehouse } from "./read";
 import { fetchEdgePaged } from "@/lib/reports-live/metaApi";
-import { fromMinor } from "@/lib/alerts/cabinets";
-import { usdRate } from "@/lib/fx";
+import { fromMinor, usdRate } from "@/lib/fx";
 import { mskDay } from "@/lib/day";
 import { listAds, tgId, tonUsd } from "@/lib/tgads/api";
 import { fbtoolEntities } from "@/lib/fbtool/api";

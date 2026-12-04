@@ -1,11 +1,10 @@
 import { warehouse } from "@/lib/warehouse/read";
 import { metaTokensOf } from "@/lib/connections/metaKeys";
 import { getConnection } from "@/lib/connections/store";
-import { usdRate } from "@/lib/fx";
+import { fromMinor, toMinor, usdRate } from "@/lib/fx";
 import { mskDay } from "@/lib/day";
 import type { Profile } from "@/lib/auth/types";
 import { escapeHtml, notify } from "@/lib/telegram/links";
-import { fromMinor, toMinor } from "@/lib/alerts/cabinets";
 
 // Live Manager в Reports (Decision 079): статус и бюджет кампаний, адсетов и
 // объявлений прямо из таблицы — как у Артёма в Genesis Manager.
@@ -126,7 +125,7 @@ export async function liveStates(me: Profile, items: Item[]): Promise<{ states: 
             });
             for (const o of r.data) states.push({
               id: o.id, status: o.status ?? "", effective: o.effective_status ?? o.status ?? "",
-              dailyBudget: o.daily_budget ? Math.round((Number(o.daily_budget) / 100) * rate * 100) / 100 : null, canEdit: editable,
+              dailyBudget: o.daily_budget ? Math.round((fromMinor(o.daily_budget, w.currency) ?? 0) * rate * 100) / 100 : null, canEdit: editable,
               bid: o.bid_amount != null ? fromMinor(String(o.bid_amount), w.currency) : null, bidStrategy: o.bid_strategy ?? null, currency: w.currency,
             });
           }
@@ -228,7 +227,7 @@ export async function applyLive(me: Profile, items: Item[], action: Action): Pro
           if (action.kind === "bid") await setBid(w.token, w.currency, it, action.bids);
           else await graph(w.token, it.id, action.kind === "status"
             ? { status: action.active ? "ACTIVE" : "PAUSED" }
-            : { daily_budget: String(Math.round((action.usd / (await usdRate(w.currency, mskDay()))) * 100)) }, "POST");
+            : { daily_budget: String(toMinor(action.usd / (await usdRate(w.currency, mskDay())), w.currency)) }, "POST");
         } else {
           if (action.kind === "bid") throw new Error("Ставку кабинета Dolphin меняют в самом Dolphin");
           const raw = (await dolphinList(w.token, it.level)).find((o) => fbIdOf(it.level, o) === it.id);

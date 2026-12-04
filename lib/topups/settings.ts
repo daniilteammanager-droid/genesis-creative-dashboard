@@ -1,6 +1,6 @@
 import { warehouse } from "@/lib/warehouse/read";
 import { PAIRS, type Asset, type Network } from "./chain";
-import { checkCategories, DEFAULT, findTarget, renames, targetsOf, type Category, type Template } from "./config";
+import { checkCategories, DEFAULT, findTarget, renames, targetsOf, topFlips, type Category, type Template } from "./config";
 
 // Настройки «Пополнений» и личные шаблоны (Decision 131) — база. Таблицы закрыты от браузера, доступ проверяют роуты:
 // настройки меняет только владелец (/api/topups/settings), шаблоны — каждый свои (/api/topups/templates).
@@ -34,11 +34,16 @@ export async function saveCategories(input: Category[], by: string): Promise<Cat
   const prev = await loadCategories();
   for (const r of renames(prev, next)) {
     for (const table of ["topup_requests", "topup_templates"]) {
-      let q = db().from(table).update(r.to.kind ? { kind: r.to.kind } : { target: r.to.target! }).eq("kind", r.kind);
+      let q = db().from(table).update(r.to).eq("kind", r.kind);
       if (r.target !== undefined) q = q.eq("target", r.target);
+      if (r.wallet !== undefined) q = q.eq("wallet", r.wallet);
       const { error } = await q;
       if (error) throw new Error(error.message);
     }
+  }
+  for (const t of topFlips(prev, next)) {
+    const { error } = await db().from("topup_templates").update({ amount: null }).eq("kind", t.kind).eq("target", t.target);
+    if (error) throw new Error(error.message);
   }
   const { error } = await db().from("topup_settings").upsert({ id: 1, categories: next, updated_at: new Date().toISOString(), updated_by: by });
   if (error) throw new Error(error.message);

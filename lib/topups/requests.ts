@@ -2,7 +2,7 @@ import { warehouse } from "@/lib/warehouse/read";
 import { escapeHtml, tg, TelegramError } from "@/lib/telegram/api";
 import { mskDay, mskStamp, mskTime } from "@/lib/day";
 import { paymentUri, qrPng } from "./qr";
-import { addressFits, DECIMALS, exact, findPayment, PAIRS, parseHash, transferByHash, txUrl, type Asset, type Network, type SearchRule, type Transfer } from "./chain";
+import { addressFits, DECIMALS, exact, findPayment, hashForms, PAIRS, parseHash, transferByHash, txUrl, type Asset, type Network, type SearchRule, type Transfer } from "./chain";
 import { stage, type Stage } from "./view";
 import { dueSearches } from "./auto";
 import { findTarget, targetsOf } from "./config";
@@ -234,9 +234,9 @@ export async function createTopup(userId: string, input: TopupInput): Promise<To
   const feeMode = input.feeMode === "deduct" || input.feeMode === "top" ? input.feeMode : null;
   if (feeMode && !(pct > 0 && pct < 100)) throw new Error("Комиссия — от 0 до 100%");
   if (feeMode === "top" && !(Number(input.budget) > 0)) throw new Error("Укажи, сколько нужно на бюджет");
-  const calc = feeCalc(feeMode ? { mode: feeMode, pct } : null, Number(feeMode === "top" ? input.budget : input.amount), Number(input.fee ?? 0));
-  const amount = calc.amount, fee = calc.fee;
   const asset = (w ? w.asset : input.asset) as Asset, network = (w ? w.network : input.network) as Network;
+  const calc = feeCalc(feeMode ? { mode: feeMode, pct } : null, Number(feeMode === "top" ? input.budget : input.amount), asset, Number(input.fee ?? 0));
+  const amount = calc.amount, fee = calc.fee;
   const net = PAIRS[asset]?.includes(network) ? { asset, network } : null;
   // Тот же адрес, что у кошелька, вбитый руками, — тоже кошелёк; другой при «только эти кошельки» — отказ.
   const same = w ?? spot?.wallets.find((x) => x.address === address && x.asset === asset && x.network === network);
@@ -272,23 +272,25 @@ export async function createTopup(userId: string, input: TopupInput): Promise<To
   return r;
 }
 
-const hashTaken = async (hash: string) =>
-  Boolean((await db().from("topup_requests").select("id").eq("tx_hash", hash).maybeSingle()).data);
+// За какой заявкой записан хэш — с 0x или без.
+const hashOwner = async (hash: string) =>
+  (await db().from("topup_requests").select("id, number").in("tx_hash", hashForms(hash)).limit(1).maybeSingle()).data as { id: string; number: number } | null;
+const hashTaken = async (hash: string) => Boolean(await hashOwner(hash));
+const takenText = (o: { number: number } | null) => `Этот хэш уже записан за заявкой #${o?.number ?? "?"}.`;
 
 // Закрыть оплатой. Условие status = pending — двойной клик и параллельный крон
 // не закроют дважды; занятый хэш не запишется за вторую заявку (unique).
 // from — из каких статусов: автопоиск закрывает и истёкшую (перевод пришёл в срок или чуть позже), владелец
 // исправляет отклонённую и истёкшую (fixPaid).
 export async function markPaid(id: string, pay: { hash: string; amount?: number }, by: string | null, from: Topup["status"][] = ["pending"]): Promise<Topup | string> {
+  const owner = await hashOwner(pay.hash);
+  if (owner && owner.id !== id) return takenText(owner);
   const { data, error } = await db().from("topup_requests").update({
     status: "paid", tx_hash: pay.hash, paid_amount: pay.amount ?? null, paid_at: new Date().toISOString(),
     closed_by: by, searching_since: null,
   }).eq("id", id).in("status", from).select("id");
   if (error) {
-    if (/duplicate|unique/i.test(error.message)) {
-      const { data: other } = await db().from("topup_requests").select("number").eq("tx_hash", pay.hash).maybeSingle();
-      return `Этот хэш уже записан за заявкой #${other?.number ?? "?"}.`;
-    }
+    if (/duplicate|unique/i.test(error.message)) return takenText(await hashOwner(pay.hash));
     throw new Error(error.message);
   }
   if (!data?.length) return "Заявка уже закрыта.";

@@ -237,13 +237,19 @@ export function txUrl(network: Network, hash: string): string {
   }
 }
 
-// Хэш из текста ответа: голый или ссылкой обозревателя.
+// Хэш из текста ответа: голый или ссылкой обозревателя. Всегда строчными — так же его отдают обозреватели.
 export function parseHash(text: string): string | null {
   const m = /(?:0x)?[0-9a-f]{64}/i.exec(text);
-  if (m) return m[0];
+  if (m) return m[0].toLowerCase();
   const b = /[A-Za-z0-9+/_-]{43}=?/.exec(text);   // TON в base64
   return b ? b64ToHex(b[0].replace(/-/g, "+").replace(/_/g, "/")) : null;
 }
+
+// Один и тот же хэш пишут с 0x и без: занят ли он, смотрят по обоим видам, иначе им закрыли бы две заявки (04.12.2026).
+export const hashForms = (hash: string) => {
+  const h = hash.toLowerCase().replace(/^0x/, "");
+  return [h, `0x${h}`];
+};
 
 // Адрес похож на сеть — ловим опечатку «TRC20 + адрес TON» до отправки в чат.
 export function addressFits(network: Network, address: string): boolean {

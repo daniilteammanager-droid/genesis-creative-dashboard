@@ -2,13 +2,16 @@
 // отвечают как в жизни. Запуск: npx tsx lib/autoupload/launch.test.ts
 import assert from "node:assert/strict";
 import { advance, campaignBudget, ensureMedia, pickVideo, type Job, type JobState } from "./launch";
-import { nextJob, type OpenJob } from "./jobs";
+import { cancelJob, nextJob, runNext, type OpenJob } from "./jobs";
 import { encryptSecret } from "@/lib/connections/crypto";
 import type { Plan, PlanCampaign } from "./plan";
 
 // CBO — сумма и стратегия на кампании; ABO — без них, и Meta (с v24) требует ответа про общий бюджет адсетов.
 assert.deepEqual(campaignBudget(20, "LOWEST_COST_WITHOUT_CAP", 1, "USD"), { daily_budget: "2000", bid_strategy: "LOWEST_COST_WITHOUT_CAP" });
 assert.deepEqual(campaignBudget(null, "LOWEST_COST_WITHOUT_CAP", 1, "USD"), { is_adset_budget_sharing_enabled: false });
+// Валюта без копеек — по списку Meta: $25 при курсе 0,031 — 806 тайваньских долларов, а не 80645. Донг — так же, евро — центами.
+const daily = (usd: number, rate: number, cur: string) => (campaignBudget(usd, "LOWEST_COST_WITHOUT_CAP", rate, cur) as { daily_budget: string }).daily_budget;
+assert.deepEqual([daily(25, 0.031, "TWD"), daily(20, 0.00004, "VND"), daily(10, 1.25, "EUR")], ["806", "500000", "800"]);
 
 const SIZE = 20;                         // «видео» в 20 байт, Meta режет по 8
 const file = Buffer.from("abcdefghijklmnopqrst");
@@ -88,13 +91,25 @@ const plan: Plan = {
 Object.assign(process.env, { NEXT_PUBLIC_SUPABASE_URL: "https://db.example", SUPABASE_SERVICE_ROLE_KEY: "k", CONNECTIONS_SECRET: "0123456789abcdef" });
 const made: string[] = [], stages: string[] = [];
 let limited = true, uploads = 0, n = 0;
+// Таблица заданий с одной строкой: запись проходит, только если статус тот, что в условии.
+let row: Record<string, unknown> = { id: "j1", user_id: "u1", status: "creating", lease_until: null }, dbDown = false;
+function jobsTable(url: URL, init?: RequestInit) {
+  if (dbDown && init?.method === "PATCH") return Response.json({ message: "база недоступна" }, { status: 500 });
+  const want = url.searchParams.get("status"), hit = !want || want === `eq.${row.status}`;
+  if (init?.method === "PATCH" && hit) {
+    const patch = JSON.parse(String(init.body));
+    row = { ...row, ...patch };
+    if (patch.stage) stages.push(patch.stage);
+  }
+  return new Headers(init?.headers).get("accept")?.includes("object")
+    ? hit ? Response.json(row) : Response.json({ code: "PGRST116", message: "0 rows", details: "0 rows" }, { status: 406 })
+    : Response.json(hit ? [row] : []);
+}
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = input instanceof Request ? input.url : String(input);
   if (url.startsWith("https://db.example")) {
     if (url.includes("/autoupload_keys")) return Response.json([{ token_enc: encryptSecret("t"), secret_enc: null }]);
-    const stage = JSON.parse(String(init?.body ?? "{}")).stage;
-    if (stage) stages.push(stage);
-    return new Response(null, { status: 204 });
+    return jobsTable(new URL(url), init);
   }
   const path = new URL(url).pathname.replace("/v26.0/", "");
   if (init?.method === "POST") {
@@ -135,6 +150,89 @@ assert.equal(await advance(job, Date.now() + 60_000), true);
 assert.equal(uploads, 0);
 assert.equal(made.length, 12);                                                                  // 4 кампании, 4 адсета, 4 объявления
 assert.equal(new Set(made).size, 12);
+
+// Дальше — залив из одной кампании целиком, через очередь: сбои Meta и базы, отмена.
+const one = { ...plan, campaigns: [camp("3333", "ESP", "ES")] };
+const restart = () => { row = { id: "j1", user_id: "u1", status: "creating", lease_until: null, plan: one, state: null }; made.length = 0; };
+const meta = globalThis.fetch;
+const withMeta = (hook: (path: string, init?: RequestInit) => Response | undefined | Promise<Response | undefined>) => {
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    return (url.startsWith("https://db.example") ? undefined : await hook(new URL(url).pathname.replace("/v26.0/", ""), init)) ?? meta(input, init);
+  }) as typeof fetch;
+};
+const created = () => made.filter((x) => x.startsWith("act_3333/campaigns"));
+
+// Вечный «временный» сбой: три повтора — и «Ошибка», очередь свободна (раньше счётчик обнулялся в каждом проходе).
+restart();
+withMeta((path, init) => (init?.method === "POST" && path === "act_3333/adsets" ? Response.json({ error: { message: "unknown", code: 1 } }, { status: 500 }) : undefined));
+for (let i = 1; i <= 3; i++) { await runNext("u1"); assert.equal(row.status, "creating"); assert.match(String(row.stage), new RegExp(`\\(${i}/3\\)`)); }
+await runNext("u1");
+assert.equal(row.status, "failed");
+assert.equal(created().length, 1);
+
+// База не пишет: в Meta ничего не уходит, а когда ожила — кампания одна.
+restart();
+withMeta((path) => { if (path === "act_3333/advideos") dbDown = true; return undefined; });
+await runNext("u1");
+assert.equal(made.length, 0);
+dbDown = false; row.lease_until = null;
+withMeta(() => undefined);
+await runNext("u1");
+assert.equal(row.status, "created");
+assert.equal(created().length, 1);
+
+// Тёзка из прошлого залива — не наш объект: после сбоя создаём свою кампанию.
+restart();
+let refuse = true;
+withMeta((path, init) => {
+  if (path !== "act_3333/campaigns") return undefined;
+  if (init?.method !== "POST") return Response.json({ data: [{ id: "old", name: "3333_ESP", created_time: "2026-12-01T10:00:00+0300" }] });
+  if (refuse) { refuse = false; return Response.json({ error: { message: "unknown", code: 2 } }, { status: 500 }); }
+  return undefined;
+});
+await runNext("u1"); await runNext("u1");
+assert.equal(row.status, "created");
+assert.equal(created().length, 1);
+assert.notEqual((row.state as JobState).created[0].id, "old");
+
+// А созданный оборванным запросом — наш: берём его, второй не создаём.
+restart();
+withMeta((path, init) => {
+  if (path !== "act_3333/campaigns") return undefined;
+  if (init?.method === "POST") throw Object.assign(new Error("timeout"), { name: "TimeoutError" });
+  return Response.json({ data: [{ id: "mine", name: "3333_ESP", created_time: new Date().toISOString() }] });
+});
+await runNext("u1"); await runNext("u1");
+assert.equal(row.status, "created");
+assert.equal((row.state as JobState).created[0].id, "mine");
+
+// Отменили, пока проход создаёт адсет: дальше ничего не создаётся, а кампанию удаляет сам проход.
+restart();
+const deleted: string[] = [];
+withMeta(async (path, init) => {
+  if (init?.method === "POST" && (init.body as URLSearchParams).get("status") === "DELETED") { deleted.push(path); return Response.json({ success: true }); }
+  if (init?.method === "POST" && path === "act_3333/adsets") assert.equal(await cancelJob("u1", "j1"), null);
+  return undefined;
+});
+await runNext("u1");
+assert.equal(row.status, "cancelled");
+assert.deepEqual(deleted, [(row.state as JobState).created[0].id]);
+assert.equal(made.filter((x) => x.startsWith("act_3333/ads ")).length, 0);
+
+// Статус сменился не отменой — проход ничего не удаляет. Готовый залив отменяется сразу.
+restart(); deleted.length = 0;
+withMeta(async (path, init) => {
+  if (init?.method === "POST" && (init.body as URLSearchParams).get("status") === "DELETED") { deleted.push(path); return Response.json({ success: true }); }
+  if (init?.method === "POST" && path === "act_3333/adsets") row.status = "created";
+  return undefined;
+});
+await runNext("u1");
+assert.equal(row.status, "created");
+assert.deepEqual(deleted, []);
+row = { ...row, status: "created", lease_until: null };
+assert.deepEqual(await cancelJob("u1", "j1"), []);
+assert.equal(row.status, "cancelled");
 
 console.log("launch: ok");
 })();

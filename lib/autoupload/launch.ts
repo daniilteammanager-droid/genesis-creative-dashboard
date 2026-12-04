@@ -1,7 +1,7 @@
 import { warehouse } from "@/lib/warehouse/read";
 import { uploadCred } from "./key";
 import { proofFor } from "@/lib/meta/proof";
-import { usdRate } from "@/lib/fx";
+import { toMinor, usdRate } from "@/lib/fx";
 import { mskDay } from "@/lib/day";
 import { originalKey, publicUrl, sameVideoFiles } from "@/lib/uniq/source";
 import { codeBase, zonedToUtc, type Plan, type PlanCampaign } from "./plan";
@@ -29,11 +29,12 @@ const INT_TERMS = ["forex", "trading", "investment"];
 type Upload = { session: string; src: string; offset: number; end: number; size: number };
 // since — с какого момента ждём, пока Meta его обработает.
 type Media = { type: "video" | "image"; id: string; imageUrl?: string; ready: boolean; upload?: Upload; since?: number };
-// tried — запрос на создание уже уходил: ответа могло не дойти, а объект создаться.
-// Перед повтором ищем его по имени у родителя (как createChildWithRetry у Артёма).
-interface AdState { id?: string; creativeId?: string; tried?: boolean }
-interface AdsetState { id?: string; ads: AdState[]; tried?: boolean }
-interface CampaignState { id?: string; adsets: AdsetState[]; tried?: boolean }
+// tried — когда запрос на создание ушёл первый раз (true — задания до 04.12.2026): ответа могло не дойти, а объект создаться.
+// Перед повтором ищем его по имени у родителя (как createChildWithRetry у Артёма). deleted — удалена отменой.
+type Tried = number | boolean;
+interface AdState { id?: string; creativeId?: string; tried?: Tried }
+interface AdsetState { id?: string; ads: AdState[]; tried?: Tried }
+interface CampaignState { id?: string; adsets: AdsetState[]; tried?: Tried; deleted?: boolean }
 export interface JobState {
   created: CampaignState[];
   media: Record<string, Media>;     // «кабинет|ключ R2»
@@ -88,8 +89,14 @@ async function answer<T>(res: Response): Promise<T> {
 }
 
 const db = () => warehouse();
-const save = (id: string, patch: Record<string, unknown>) =>
-  db().from("autoupload_jobs").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+// Ход залива — в базу. Не записалось — дальше не идём: без записи следующий проход создал бы тот же объект второй раз.
+// Статус уже не creating — залив отменили, создавать больше нельзя (созданное удалит runJob).
+async function save(id: string, patch: Record<string, unknown>): Promise<void> {
+  const { data, error } = await db().from("autoupload_jobs").update({ ...patch, updated_at: new Date().toISOString() })
+    .eq("id", id).eq("status", "creating").select("id");
+  if (error) throw new MetaError(`ход залива не записался в базу (${error.message})`, true);
+  if (!data?.length) throw new Error("Залив отменён");
+}
 
 // Своё приложение автозалива (Decision 093), а без него — ключ статистики с ads_management.
 async function writerToken(userId: string): Promise<string> {
@@ -235,11 +242,7 @@ export async function ensureMedia(token: string, accountId: string, key: string,
 }
 
 // Сумма в долларах → минимальные единицы валюты кабинета (центы, а у иены — иены).
-function minor(usd: number, rate: number, currency: string): number {
-  let digits = 2;
-  try { digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2; } catch { /* центы */ }
-  return Math.round((usd / rate) * 10 ** digits);
-}
+const minor = (usd: number, rate: number, currency: string) => toMinor(usd / rate, currency);
 
 // Бюджет кампании: CBO — сумма и стратегия на ней. ABO — их нет, стратегия и сумма на адсете, а Meta
 // с v24 требует сказать, делятся ли адсеты деньгами: нет, у каждого свой бюджет.
@@ -249,10 +252,11 @@ export function campaignBudget(budgetUsd: number | null, bidStrategy: string, ra
     : { is_adset_budget_sharing_enabled: false };
 }
 
-// Уже созданный объект с этим именем у родителя — после оборванного запроса.
-async function adopt(token: string, edge: string, name: string): Promise<string | undefined> {
-  const r = await graph<{ data?: { id: string; name: string }[] }>(token, edge, { fields: "id,name", limit: "500" });
-  const same = (r.data ?? []).filter((x) => x.name === name);
+// Уже созданный объект с этим именем у родителя — после оборванного запроса. Только наш: создан не раньше первой попытки (минута
+// запаса на часы) и ещё не записан за соседом — иначе подобрали бы тёзку из прошлого залива или второе такое же объявление.
+async function adopt(token: string, edge: string, name: string, tried: Tried, siblings: ({ id?: string } | null)[]): Promise<string | undefined> {
+  const r = await graph<{ data?: { id: string; name: string; created_time?: string }[] }>(token, edge, { fields: "id,name,created_time", limit: "500" });
+  const same = (r.data ?? []).filter((x) => x.name === name && !(Date.parse(x.created_time ?? "") < Number(tried) - 60_000) && !siblings.some((s) => s?.id === x.id));
   if (same.length > 1) throw new Error(`В Meta уже несколько объектов «${name}» — проверь вручную, повторять не буду`);
   return same[0]?.id;
 }
@@ -281,6 +285,7 @@ export function accountsLeft(plan: Plan, state: JobState | null): string[] {
   }))];
 }
 const LIMIT_WAIT_MS = 45 * 60_000;
+type Stage = (s: string, moved?: boolean) => Promise<void>;
 export const isBlocked = (blocked: Record<string, string> | undefined, accountId: string, now = Date.now()) => Date.parse(blocked?.[accountId] ?? "") > now;
 
 // Один проход: кабинеты по одному, следующий — когда в этом создано всё. Возвращает true, когда создано всё везде.
@@ -291,8 +296,8 @@ export async function advance(job: Job, deadline: number): Promise<boolean> {
   state.instagram ??= {};
   // Кабинеты идут не по порядку кампаний — места под все сразу, без дыр в списке.
   plan.campaigns.forEach((_, ci) => { state.created[ci] ??= { adsets: [] }; });
-  // Шаг сделан — счётчик временных сбоев с нуля: «3 подряд» — это 3 без продвижения.
-  const stage = (s: string) => { state.retries = 0; return save(job.id, { stage: s, state }); };
+  // moved — создан объект или загружен кусок: счётчик временных сбоев с нуля, «3 подряд» — это 3 без продвижения.
+  const stage: Stage = (s, moved) => { if (moved) state.retries = 0; return save(job.id, { stage: s, state }); };
 
   // Лимит запросов к кабинету общий для всех прилок: он ждёт 45 минут, а мы идём в следующий. Созданное записано в state.
   const unlessLimited = async (accountId: string, step: () => Promise<boolean>) => {
@@ -333,7 +338,8 @@ async function checkAccount(token: string, plan: Plan, state: JobState, accountI
 }
 
 // Один кабинет: видео, потом кампании. false — не успели или ждём Meta, дальше следующий проход.
-async function fillAccount(token: string, plan: Plan, state: JobState, accountId: string, deadline: number, stage: (s: string) => PromiseLike<unknown>): Promise<boolean> {
+async function fillAccount(token: string, plan: Plan, state: JobState, accountId: string, deadline: number, stage: Stage): Promise<boolean> {
+  const loaded = (s: string) => stage(s, true);
   const status = plan.paused ? "PAUSED" : "ACTIVE";
   const mine = plan.campaigns.filter((c) => c.accountId === accountId);
   // Instagram страницы — в объявление, как у Артёма. Нет — только Facebook.
@@ -348,7 +354,7 @@ async function fillAccount(token: string, plan: Plan, state: JobState, accountId
   let waiting = 0;
   for (const c of mine) for (const a of c.adsets) for (const ad of a.ads) {
     if (Date.now() > deadline) { await stage("Загружаю креативы в кабинет…"); return false; }
-    if (!(await ensureMedia(token, c.accountId, ad.key, ad.kind, fileName(ad.key), state, deadline, stage))) waiting++;
+    if (!(await ensureMedia(token, c.accountId, ad.key, ad.kind, fileName(ad.key), state, deadline, loaded))) waiting++;
   }
   await stage(waiting ? `Meta обрабатывает видео: ${waiting}` : "Создаю кампании");
 
@@ -361,23 +367,23 @@ async function fillAccount(token: string, plan: Plan, state: JobState, accountId
     const bidStrategy = c.bidCapUsd !== null ? "LOWEST_COST_WITH_BID_CAP" : "LOWEST_COST_WITHOUT_CAP";
     if (!cs.id) {
       if (Date.now() > deadline) return false;
-      if (cs.tried) cs.id = await adopt(token, `act_${c.accountId}/campaigns`, c.name);
+      if (cs.tried) cs.id = await adopt(token, `act_${c.accountId}/campaigns`, c.name, cs.tried, state.created);
       if (!cs.id) {
-        cs.tried = true; await stage(`Создаю кампанию ${c.name}`);
+        cs.tried ??= Date.now(); await stage(`Создаю кампанию ${c.name}`);
         const r = await graph<{ id: string }>(token, `act_${c.accountId}/campaigns`, {
           name: c.name, objective: "OUTCOME_LEADS", status, ...campaignBudget(c.budgetUsd, bidStrategy, rate, acc.currency),
           special_ad_categories: [],
         }, "POST");
         cs.id = r.id;
       }
-      await stage(`Создана кампания ${c.name}`);
+      await stage(`Создана кампания ${c.name}`, true);
     }
     for (let ai = 0; ai < c.adsets.length; ai++) {
       const a = c.adsets[ai];
       const as = (cs.adsets[ai] ??= { ads: [] });
       if (!as.id) {
         if (Date.now() > deadline) return false;
-        if (as.tried) as.id = await adopt(token, `${cs.id}/adsets`, a.name);
+        if (as.tried) as.id = await adopt(token, `${cs.id}/adsets`, a.name, as.tried, cs.adsets);
         if (!as.id) {
           const bidAmount = c.bidCapUsd !== null ? minor(c.bidCapUsd, rate, acc.currency) : null;
           if (bidAmount !== null && !(bidAmount > 0)) throw new Error(`Не рассчитан bid cap кампании ${c.name}`);
@@ -390,17 +396,17 @@ async function fillAccount(token: string, plan: Plan, state: JobState, accountId
             ...(a.budgetUsd !== undefined ? { daily_budget: String(minor(a.budgetUsd, rate, acc.currency)) } : {}),
             ...(c.dsa ? { dsa_beneficiary: c.dsa, dsa_payor: c.dsa } : {}),
           };
-          as.tried = true; await stage(`Создаю адсет ${a.name}`);
+          as.tried ??= Date.now(); await stage(`Создаю адсет ${a.name}`);
           as.id = (await graph<{ id: string }>(token, `act_${c.accountId}/adsets`, body, "POST")).id;
         }
-        await stage(`Создан адсет ${a.name}`);
+        await stage(`Создан адсет ${a.name}`, true);
       }
       for (let di = 0; di < a.ads.length; di++) {
         const ad = a.ads[di];
         const ds = (as.ads[di] ??= {});
         if (ds.id) continue;
         if (Date.now() > deadline) return false;
-        const m = await ensureMedia(token, c.accountId, ad.key, ad.kind, fileName(ad.key), state, deadline, stage);
+        const m = await ensureMedia(token, c.accountId, ad.key, ad.kind, fileName(ad.key), state, deadline, loaded);
         if (!m) { await stage(`Жду, пока Meta обработает видео ${ad.name}`); return false; }
         if (!ds.creativeId) {
           const cr = await graph<{ id: string }>(token, `act_${c.accountId}/adcreatives`, {
@@ -408,14 +414,14 @@ async function fillAccount(token: string, plan: Plan, state: JobState, accountId
           }, "POST");
           ds.creativeId = cr.id;
         }
-        if (ds.tried) ds.id = await adopt(token, `${as.id}/ads`, ad.name);
+        if (ds.tried) ds.id = await adopt(token, `${as.id}/ads`, ad.name, ds.tried, as.ads);
         if (!ds.id) {
-          ds.tried = true; await stage(`Создаю объявление ${ad.name}`);
+          ds.tried ??= Date.now(); await stage(`Создаю объявление ${ad.name}`);
           ds.id = (await graph<{ id: string }>(token, `act_${c.accountId}/ads`, {
             name: ad.name, adset_id: as.id, status, creative: { creative_id: ds.creativeId },
           }, "POST")).id;
         }
-        await stage(`Создано объявление ${ad.name}`);
+        await stage(`Создано объявление ${ad.name}`, true);
       }
     }
   }
@@ -427,8 +433,8 @@ export async function cancelCreated(job: Job): Promise<string[]> {
   const token = await writerToken(job.user_id);
   const errors: string[] = [];
   for (const c of job.state?.created ?? []) {
-    if (!c.id) continue;
-    try { await graph(token, c.id, { status: "DELETED" }, "POST"); } catch (e) { errors.push(e instanceof Error ? e.message : String(e)); }
+    if (!c.id || c.deleted) continue;
+    try { await graph(token, c.id, { status: "DELETED" }, "POST"); c.deleted = true; } catch (e) { errors.push(e instanceof Error ? e.message : String(e)); }
   }
   return errors;
 }

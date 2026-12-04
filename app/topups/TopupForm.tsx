@@ -5,7 +5,7 @@ import { chip, seg } from "@/components/ui";
 import Select from "@/components/Select";
 import type { Topup } from "@/lib/topups/requests";
 import { exact, type Asset } from "@/lib/topups/chain";
-import { findTarget, OTHER, suggestTemplate, targetsOf, type Category, type Template } from "@/lib/topups/config";
+import { findTarget, OTHER, suggestTemplate, targetsOf, templateAmount, type Category, type Template } from "@/lib/topups/config";
 import { continueList } from "@/lib/topups/comment";
 import { feeCalc, feeTag, type Fee } from "@/lib/topups/fee";
 
@@ -58,12 +58,13 @@ export default function TopupForm({ categories, pairs, networks, templates, own,
 
   const spot = findTarget(categories, kind, target);
   const wallets = spot?.wallets ?? [];
-  const wallet = wallets.find((w) => w.name === walletName) ?? wallets[0];
-  const useWallet = Boolean(wallet) && !other;
-  const suggest = useMemo(() => (noSuggest ? null : suggestTemplate(own, templates)), [own, templates, noSuggest]);
-  const asset = useWallet ? wallet!.asset : coin;
+  // Кошелька с таким именем нет (шаблон помнит убранный) — первый сам не встаёт, выбирает человек.
+  const wallet = wallets.find((w) => w.name === walletName);
+  const useWallet = wallets.length > 0 && !other;
+  const suggest = useMemo(() => (noSuggest ? null : suggestTemplate(own, templates, categories)), [own, templates, categories, noSuggest]);
+  const asset = useWallet ? wallet?.asset ?? "" : coin;
   const feeNow: Fee | null = feeMode === "none" ? null : { mode: feeMode, pct: num(feePct) || 0 };
-  const calc = feeCalc(feeNow, num(amount) || 0, num(fee) || 0);
+  const calc = feeCalc(feeNow, num(amount) || 0, asset, num(fee) || 0);
   const feeNote = spot?.fee || feeMode !== "none"
     ? (spot?.fee?.mode === (feeNow?.mode ?? undefined) && spot?.fee?.pct === feeNow?.pct ? "из настроек «куда»" : "изменено для этой заявки") : "";
   const targetTag = (k: string, t: string) => {
@@ -83,9 +84,8 @@ export default function TopupForm({ categories, pairs, networks, templates, own,
 
   function fill(t: Template) {
     setTplId(t.id); setKind(t.kind); pickTarget(t.target, t.kind);
-    const w = t.wallet ? findTarget(categories, t.kind, t.target)?.wallets.find((x) => x.name === t.wallet) : undefined;
-    setWalletName(w?.name ?? findTarget(categories, t.kind, t.target)?.wallets[0]?.name ?? "");
-    setOther(!w && Boolean(t.address));
+    if (t.wallet) setWalletName(t.wallet);
+    setOther(Boolean(t.address));
     setCoin(t.asset ?? ""); setNet(t.network ?? ""); setAddress(t.address ?? "");
     setAmount(t.amount === null ? "" : String(t.amount)); setFee(String(t.fee ?? 0));
     setMinutes(t.minutes ?? -1); setComment(t.comment ?? "");
@@ -107,7 +107,7 @@ export default function TopupForm({ categories, pairs, networks, templates, own,
   }
   const saveTemplate = () => templateCall({ op: "save", template: {
     kind, target, wallet: useWallet ? wallet!.name : null, asset: useWallet ? null : coin || null, network: useWallet ? null : net || null,
-    address: useWallet ? null : address || null, amount: amount.trim() ? num(amount) : null, fee: feeMode === "none" && fee.trim() ? num(fee) : 0,
+    address: useWallet ? null : address || null, amount: amount.trim() ? templateAmount({ ...calc, fee_mode: feeNow?.mode }, spot) : null, fee: feeMode === "none" && fee.trim() ? num(fee) : 0,
     minutes: minutes < 0 ? null : minutes, comment: comment.trim() || null,
   } }, "Шаблон сохранён — он наверху. Нажмёшь — форма заполнится.");
   const removeTemplate = () => templateCall({ op: "delete", id: tplId }, "Шаблон убран.").then((ok) => ok && setTplId(""));
@@ -162,7 +162,7 @@ export default function TopupForm({ categories, pairs, networks, templates, own,
     return [t.amount === null ? "сумма каждый раз" : `${money(t.amount)} ${a ?? ""}`.trim(), timeLabel(t.minutes)].filter(Boolean).join(" · ");
   };
   const ready = target && num(amount) > 0 && (feeMode === "none" ? fee.trim() !== "" : num(feePct) > 0 && num(feePct) < 100)
-    && minutes >= 0 && comment.trim() && (useWallet || (net && address));
+    && minutes >= 0 && comment.trim() && (useWallet ? wallet : net && address);
 
   return (
     <>
@@ -215,19 +215,22 @@ export default function TopupForm({ categories, pairs, networks, templates, own,
               <span className="flex-1" />
               {!spot?.only && <button type="button" className="btn btn-sm" onClick={() => { setOther(true); setAddress(""); }}>Другой адрес</button>}
             </div>
-            {wallets.length > 1 && (
+            {!wallet && <p className="text-sm text-amber-200">{walletName && `Кошелька «${walletName}» в настройках больше нет. `}Выбери, на какой переводим.</p>}
+            {(wallets.length > 1 || !wallet) && (
               <div className="flex flex-wrap gap-2">
                 {wallets.map((w) => (
-                  <button key={w.name} type="button" {...chip(w.name === wallet!.name)} onClick={() => setWalletName(w.name)}>
+                  <button key={w.name} type="button" {...chip(w === wallet)} onClick={() => setWalletName(w.name)}>
                     {w.name} <span className="text-hint ml-1">{w.asset} · {w.network}</span>
                   </button>
                 ))}
               </div>
             )}
-            <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
-              <p className="text-sm font-semibold">{wallet!.asset} · {networks[wallet!.network] ?? wallet!.network}</p>
-              <p className="font-mono text-sm text-zinc-200 break-all">{wallet!.address}</p>
-            </div>
+            {wallet && (
+              <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
+                <p className="text-sm font-semibold">{wallet.asset} · {networks[wallet.network] ?? wallet.network}</p>
+                <p className="font-mono text-sm text-zinc-200 break-all">{wallet.address}</p>
+              </div>
+            )}
             <p className="text-xs text-hint">Монета, сеть и адрес — из настроек, руками не вводятся.</p>
           </div>
         )}
@@ -317,7 +320,7 @@ export default function TopupForm({ categories, pairs, networks, templates, own,
           <button type="submit" disabled={busy || !ready} className="btn btn-primary flex-[1_1_240px]">
             {busy ? "Отправляю…" : calc.amount > 0 ? `Отправить заявку · ${money(calc.amount)} ${asset}` : "Отправить заявку"}
           </button>
-          <button type="button" className="btn" disabled={!target} onClick={saveTemplate}>Сохранить как шаблон</button>
+          <button type="button" className="btn" disabled={!target || (useWallet && !wallet)} onClick={saveTemplate}>Сохранить как шаблон</button>
           {tplId && <button type="button" className="btn" onClick={removeTemplate}>Убрать шаблон</button>}
         </div>
         {msg && (

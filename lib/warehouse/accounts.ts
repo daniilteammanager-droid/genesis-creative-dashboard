@@ -19,7 +19,8 @@ export const NO_CABINETS =
   "Если ключ подключён давно, а кабинетов так и нет, — он не видит ни одного кабинета.";
 
 export interface WarehouseScope {
-  // Подключённые баеры — для переключателя в интерфейсе.
+  // Подключённые баеры — для переключателя в интерфейсе, по номеру. Баеру и джуну — только он сам: список уходит
+  // в ответ API вместе с цифрами, и до 04.12.2026 баер получал в нём имена всей команды.
   buyers: { id: string; label: string }[];
   // Чьи выгрузки Torro читать. Выгрузки личные по своей природе, поэтому здесь
   // по-прежнему user_id.
@@ -35,12 +36,13 @@ export async function resolveScope(
   buyerFilter?: string
 ): Promise<WarehouseScope> {
   const { data: connected } = await db.from("buyer_connections").select("user_id");
-  const ids = [...new Set((connected ?? []).map((c) => c.user_id as string))];
+  const ids = [...new Set((connected ?? []).map((c) => c.user_id as string))].filter((id) => me.role !== "buyer" || id === me.id);
   const { data: profiles } = ids.length
     ? await db.from("profiles").select("id, name, email, buyer_code").in("id", ids)
     : { data: [] as { id: string; name: string | null; email: string; buyer_code: string | null }[] };
 
-  const buyers = (profiles ?? []).map((b) => ({
+  const code = (b: { buyer_code: unknown }) => (b.buyer_code as string | null) ?? "\uffff";
+  const buyers = [...(profiles ?? [])].sort((a, b) => code(a).localeCompare(code(b), "ru", { numeric: true })).map((b) => ({
     id: b.id as string,
     label: (b.name as string) || (b.buyer_code as string) || (b.email as string),
   }));

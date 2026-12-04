@@ -553,17 +553,7 @@ export async function loadCheck(
   // (opts.live, AI-доступ, 26.11.2026): те же источники за тот день, а не склад, который перечитывает их раз в сутки.
   const live = since === until && (since === today || opts.live === true);
 
-  const { data: connected } = await db.from("buyer_connections").select("user_id");
-  const ids = [...new Set((connected ?? []).map((c) => c.user_id as string))];
-  const { data: profiles } = ids.length
-    ? await db.from("profiles").select("id, name, email, buyer_code").in("id", ids)
-    : { data: [] as { id: string; name: string | null; email: string; buyer_code: string | null }[] };
-  const buyers = (profiles ?? []).map((b) => ({
-    id: b.id as string,
-    label: (b.name as string) || (b.buyer_code as string) || (b.email as string),
-  }));
-
-  const { userIds: scope, accountIds } = await resolveScope(db, me, buyerFilter);
+  const { buyers, userIds: scope, accountIds } = await resolveScope(db, me, buyerFilter);
 
   const base: CheckResult = {
     since, until, groupBy, live, rows: [], totalBudget: null,
@@ -1031,28 +1021,31 @@ async function artemInput(
   const { data: owned } = scope.length ? await db.from("wh_account_owners").select("account_id").in("owner_user_id", scope) : { data: [] };
   const accounts = new Set([...(owned ?? []).map((o) => o.account_id as string), ...rows.map((r) => r.accountId).filter((a): a is string => Boolean(a))]);
   const ids = [...accounts];
-  const [{ data: cabs }, { data: ents }] = ids.length ? await Promise.all([
+  // Кампаний у баера бывает больше тысячи (b1 — 5,4 тыс.), обычный select отдал бы только первую.
+  const [{ data: cabs }, ents] = ids.length ? await Promise.all([
     db.from("wh_cabinet_states").select("account_id, status").in("account_id", ids),
-    db.from("wh_entities").select("entity_id, account_id, name, effective_status, daily_budget, source").eq("level", "campaign").in("account_id", ids),
-  ]) : [{ data: [] }, { data: [] }];
+    selectAll<{ entity_id: string; account_id: string; name: string | null; effective_status: string | null; daily_budget: number | string | null; source: string; missing: boolean }>((from, to) =>
+      db.from("wh_entities").select("entity_id, account_id, name, effective_status, daily_budget, source, missing").eq("level", "campaign").in("account_id", ids)
+        .order("entity_id").range(from, to)),
+  ]) : [{ data: [] }, []];
   const cab = new Map((cabs ?? []).map((c) => [c.account_id as string, c.status as string]));
-  const ent = new Map((ents ?? []).map((e) => [e.entity_id as string, e]));
+  const ent = new Map(ents.map((e) => [e.entity_id, e]));
   const banned = (acc?: string) => { const st = acc ? cab.get(acc) : undefined; return Boolean(st && !["ACTIVE", "IN_GRACE_PERIOD"].includes(st)); };
 
   const one = (r: CheckRow): ArtemCampaign => {
     const e = ent.get(r.key);
-    const status = r.status ?? (e?.effective_status as string | undefined) ?? null;
+    const status = r.status ?? e?.effective_status ?? null;
     const budget = r.dailyBudget ?? (status === "ACTIVE" && e?.daily_budget != null ? Number(e.daily_budget) : null);
-    return { name: r.label, spend: r.spend, budget, status, banned: banned(r.accountId ?? (e?.account_id as string | undefined)),
+    return { name: r.label, spend: r.spend, budget, status, banned: banned(r.accountId ?? e?.account_id),
       subscribers: r.subscribers, dialogs: r.dialogs, revenue: r.revenue };
   };
   const campaigns = rows.filter((r) => r.platform === "fb").map(one);
   const tg = rows.filter((r) => r.platform === "tg").map(one);
   if (today) {
     const have = new Set(rows.map((r) => r.key));
-    for (const e of ents ?? []) {
-      if (have.has(e.entity_id as string) || e.effective_status !== "ACTIVE" || banned(e.account_id as string)) continue;
-      const c: ArtemCampaign = { name: (e.name as string) || (e.entity_id as string), spend: 0, budget: e.daily_budget == null ? null : Number(e.daily_budget),
+    for (const e of ents) {
+      if (have.has(e.entity_id) || e.missing || e.effective_status !== "ACTIVE" || banned(e.account_id)) continue;
+      const c: ArtemCampaign = { name: e.name || e.entity_id, spend: 0, budget: e.daily_budget == null ? null : Number(e.daily_budget),
         status: "ACTIVE", banned: false, subscribers: null, dialogs: null, revenue: null };
       (e.source === "tgads" ? tg : campaigns).push(c);
     }

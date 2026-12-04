@@ -220,7 +220,7 @@ const namer = (t: Who[]) => (id: string) => t.find((p) => p.id === id)?.name ?? 
 // лежать на соседней (unclash).
 async function save(me: Profile, board: string, before: Task[], after: Task[]) {
   const d = diff(new Map(rows(before).map((r) => [r.id, JSON.stringify(r)])), unclash(after));
-  await saveTasks(me, board, d.insert, d.patch, d.remove);
+  if ((await saveTasks(me, board, d.insert, d.patch, d.remove)).length) throw new ToolError("Эту ветку только что удалили на холсте. Прочитай get_tasks и повтори");
 }
 
 // Задачи по id → их холсты (только видимые мне). Чужие и несуществующие — «не нашёл».

@@ -1,6 +1,6 @@
 // Самопроверка задач. Запуск: npx tsx lib/tasks/tree.test.ts
 import assert from "node:assert/strict";
-import { blank, cleanPatch, cleanRow, diff, fromRows, insert, kids, layout, move, placeFree, progress, removeBranch, rows, zone, NH, type Task } from "./tree";
+import { blank, cleanPatch, cleanRow, diff, fromRows, insert, kids, layout, move, placeFree, progress, push, removeBranch, rows, zone, NH, type Row, type Task } from "./tree";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const t = (n: number, parent: number | null, extra: Partial<Task> = {}): Task => ({
@@ -80,8 +80,31 @@ assert.equal(d2.insert.length, 1);
 assert.equal(d2.insert[0].id, id(9));
 assert.deepEqual(fromRows(rows(L).reverse()).map((x) => x.id).filter((x) => [id(4), id(5)].includes(x)), [id(4), id(5)]);
 
+// Новая задача и она же из базы (поля в другом порядке) — один и тот же текст: свою задачу страница не примет за чужую
+// правку и «Назад» не сбросит.
+const mine = insert(L, { ...blank(L, id(9), id(2)), title: "новая" });
+const fromDb = rows(mine).map((r) => Object.fromEntries(Object.entries(r).reverse()) as unknown as Row);
+assert.deepEqual(rows(fromRows(fromDb)).map((r) => JSON.stringify(r)).sort(), rows(mine).map((r) => JSON.stringify(r)).sort());
+
+// Отправка: направление 2 удалили, пока в него добавляли 9 — оно уходит ещё раз вместе с задачей, и всё помечено сохранённым.
+void (async () => {
+  const snap = () => new Map(rows(L).map((r) => [r.id, JSON.stringify(r)]));
+  const s1 = snap(), sent: string[][] = [];
+  await push(s1, mine, async (d) => { sent.push(d.insert.map((r) => r.id)); return sent.length === 1 ? [id(2)] : []; });
+  assert.deepEqual(sent, [[id(9)], [id(2), id(9)]]);
+  assert.deepEqual(diff(s1, mine).changed, []);
+  // Сеть упала — ничего не помечено сохранённым, повтор отправит то же.
+  const s2 = snap();
+  await assert.rejects(push(s2, mine, async () => { throw new Error("сеть"); }), /сеть/);
+  assert.equal(diff(s2, mine).insert.length, 1);
+  // Сервер зовёт родителя, которого нет и у нас, — ошибка, а не вечный повтор.
+  await assert.rejects(push(snap(), mine, async () => [id(77)]), /не на этом холсте/);
+  console.log("tasks/push: ok");
+})();
+
 // Из браузера: мусор — ошибка.
-assert.equal(cleanRow({ id: id(1), title: "x".repeat(400), sort: 2.4 }).title.length, 300);
+assert.equal(cleanRow({ id: id(1), title: "x".repeat(400), sort: 2.4 }).title.length, 400); // длинное название не режется молча
+assert.throws(() => cleanPatch({ id: id(1), title: "x".repeat(2001) }), /до 2000/);
 assert.equal(cleanRow({ id: id(1), sort: 2.4 }).sort, 2);
 assert.throws(() => cleanRow({ id: "1" }));
 assert.throws(() => cleanRow({ id: id(1), status: "wip" }));

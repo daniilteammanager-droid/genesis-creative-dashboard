@@ -2,7 +2,8 @@ import { fetchEdgePaged } from "@/lib/reports-live/metaApi";
 import { dolphinCabinets } from "@/lib/dolphin/api";
 import { fbtoolAccounts, fbtoolCabinets } from "@/lib/fbtool/api";
 import { mskDay } from "@/lib/day";
-import { warehouse } from "@/lib/warehouse/read";
+import { fromMinor } from "@/lib/fx";
+import { selectAll, warehouse } from "@/lib/warehouse/read";
 import { escapeHtml } from "@/lib/telegram/links";
 import { deliver } from "./deliver";
 
@@ -32,6 +33,11 @@ const PROBLEM: Record<string, string> = {
   UNSETTLED: "💳 Кабинет в unsettled",
   PENDING_RISK_REVIEW: "🕵️ Кабинет на проверке риска",
 };
+
+interface CabinetRow {
+  account_id: string; name: string | null; status: string; disable_reason: number | null; currency: string | null; balance: number | string | null; prepay: boolean | null;
+  seen_at: string; changed_at: string; alerted_at: string | null; last_status: string | null; timezone: string | null; bm_id: string | null; bm_name: string | null;
+}
 
 // Платёжные проблемы — к ним кнопка оплаты в Meta.
 const PAYMENT = new Set(["UNSETTLED", "IN_GRACE_PERIOD"]);
@@ -74,28 +80,6 @@ interface MetaAccount {
   timezone_name?: string;
   business?: { id?: string; name?: string };   // BM-владелец; у личного кабинета нет
   bm?: Bm | null;                              // итог bmOf, проставляет accountsOf
-}
-
-// Meta отдаёт баланс в минимальных единицах валюты: центах, но у иены их нет.
-// Сколько знаков после запятой у валюты, знает Intl — свой справочник не нужен.
-export function fromMinor(raw: string | undefined, currency: string | undefined): number | null {
-  if (raw === undefined || raw === "") return null;
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return null;
-  let digits = 2;
-  try {
-    digits = new Intl.NumberFormat("en", { style: "currency", currency: currency || "USD" }).resolvedOptions().maximumFractionDigits ?? 2;
-  } catch { /* неизвестная валюта — считаем центами */ }
-  return n / 10 ** digits;
-}
-
-// Обратно: сумма в валюте → минимальные единицы, как ждёт Meta (ставка bid_amount, бюджет).
-export function toMinor(value: number, currency: string | undefined): number {
-  let digits = 2;
-  try {
-    digits = new Intl.NumberFormat("en", { style: "currency", currency: currency || "USD" }).resolvedOptions().maximumFractionDigits ?? 2;
-  } catch { /* неизвестная валюта — считаем центами */ }
-  return Math.round(value * 10 ** digits);
 }
 
 export function toState(a: MetaAccount): CabinetState {
@@ -331,16 +315,16 @@ export async function checkCabinets(buyerTokens: Keyed[], dolphinTokens: Keyed[]
   const sources = tokens.length + dolphinTokens.length + fbtool.length;
   if (sources > 0 && failedTokens === sources) throw new Error("Ни один источник не прочитался — состояние кабинетов не обновлено");
 
-  const { data: prevRows, error } = await db.from("wh_cabinet_states").select("*");
-  if (error) throw new Error(`wh_cabinet_states: ${error.message}`);
-  const prev = new Map<string, CabinetState>((prevRows ?? []).map((r) => [r.account_id, {
+  // Оба списка — целиком: кабинеты только копятся, за первой тысячей каждый считался бы новым (как было с отклонёнными).
+  const prevRows = await selectAll<CabinetRow>((from, to) => db.from("wh_cabinet_states").select("*").order("account_id").range(from, to));
+  const prev = new Map<string, CabinetState>(prevRows.map((r) => [r.account_id, {
     accountId: r.account_id, name: r.name, status: r.status, disableReason: r.disable_reason,
     currency: r.currency, balance: r.balance === null ? null : Number(r.balance), prepay: r.prepay,
   }]));
 
-  const { data: owners, error: oe } = await db.from("wh_account_owners").select("account_id, owner_user_id");
-  if (oe) throw new Error(`wh_account_owners: ${oe.message}`);
-  const ownerOf = new Map((owners ?? []).map((o) => [o.account_id as string, o.owner_user_id as string | null]));
+  const owners = await selectAll<{ account_id: string; owner_user_id: string | null }>((from, to) =>
+    db.from("wh_account_owners").select("account_id, owner_user_id").order("account_id").range(from, to));
+  const ownerOf = new Map(owners.map((o) => [o.account_id, o.owner_user_id]));
   for (const [id, owner] of ownerOf) {
     const p = prev.get(id);
     if (owner && keepOwners.has(owner) && p && !seen.has(id)) seen.set(id, p);
@@ -355,7 +339,7 @@ export async function checkCabinets(buyerTokens: Keyed[], dolphinTokens: Keyed[]
 
   // Прошлые отметки времени передаются явно: в пакетном upsert пропущенное поле
   // становится значением по умолчанию, и changed_at сбрасывался бы каждый прогон.
-  const stamps = new Map((prevRows ?? []).map((r) => [r.account_id as string, { seen: r.seen_at, changed: r.changed_at, alerted: r.alerted_at, last: r.last_status as string | null, tz: r.timezone as string | null, bm: r.bm_id ? { id: r.bm_id as string, name: r.bm_name as string | null } : null }]));
+  const stamps = new Map(prevRows.map((r) => [r.account_id, { seen: r.seen_at, changed: r.changed_at, alerted: r.alerted_at, last: r.last_status, tz: r.timezone, bm: r.bm_id ? { id: r.bm_id, name: r.bm_name } : null }]));
   // Алерт о проблеме — отметка для утренней сводки (Decision 066).
   const statusOf = new Map(states.map((s) => [s.accountId, s.status]));
   const problemAlert = new Set(alerts.filter((a) => (statusOf.get(a.accountId) ?? "") in PROBLEM).map((a) => a.accountId));

@@ -45,13 +45,14 @@ export function rowOf(
   };
 }
 
-// Хуки по языкам: у Матвея «ES: …\nRU: …», у остальных — строкой без метки (она идёт ко всем языкам).
+// Хуки по языкам: у Матвея «ES: …\nRU: …», бывает с меткой варианта спереди — «N1 · ES: …»; у остальных строка без метки,
+// её язык — по буквам: кириллица — русский, латиница — испанский или английский.
 export function hooksIn(hooks: string | null, lang: "ru" | "es" | "en"): string | null {
   if (!hooks) return null;
   const out: string[] = [];
   for (const line of hooks.split("\n")) {
-    const m = /^\s*(RU|ES|EN)\s*:\s*(.*)$/i.exec(line);
-    if (!m) { if (line.trim()) out.push(line.trim()); continue; }
+    const m = /^\s*(?:[A-Z]\d+\s*·\s*)?(RU|ES|EN)\s*:\s*(.*)$/i.exec(line);
+    if (!m) { if (line.trim() && /[а-яё]/i.test(line) === (lang === "ru")) out.push(line.trim()); continue; }
     if (m[1].toLowerCase() === lang && m[2].trim()) out.push(m[2].trim());
   }
   return out.join("\n") || null;

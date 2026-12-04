@@ -35,6 +35,9 @@ export function geoOfTitle(title: string, region: TgRegion | null = null): strin
   // Код крео v2 (stat-balance-t4-v1-b9-es-ar): страна — последняя позиция, а не язык.
   const v2 = parseCreativeCode(title.trim().split(/\s+/)[0]);
   if (v2.scheme === "v2" && v2.geo.toUpperCase() in GEO_CODES) return GEO_CODES[v2.geo.toUpperCase()];
+  // Код без номера текста (stat-lifestyle-phone350-v1-b9-es-mx): страна тоже последняя, а «es» перед ней — язык.
+  const tail = /-b\d+-[a-z]{2,3}-([a-z]{2})$/i.exec(title.trim().split(/\s+/)[0])?.[1].toUpperCase();
+  if (tail && tail in GEO_CODES) return GEO_CODES[tail];
   // «…-es-multi» — несколько стран региона кабинета; «es» перед ним — язык, не Испания.
   if (/-multi$/i.test(title.trim().split(/\s+/)[0])) return region ?? "MULTI";
   const t = title.toLowerCase();

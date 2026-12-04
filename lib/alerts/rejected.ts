@@ -2,7 +2,7 @@ import { fetchEdgePaged } from "@/lib/reports-live/metaApi";
 import { dolphinProblemAds, type DolphinAdStatus } from "@/lib/dolphin/api";
 import { fbtoolProblemAds } from "@/lib/fbtool/api";
 import { mskDay } from "@/lib/day";
-import { warehouse } from "@/lib/warehouse/read";
+import { selectAll, warehouse } from "@/lib/warehouse/read";
 import { escapeHtml } from "@/lib/telegram/links";
 import { deliver, type Alert } from "./deliver";
 import { logEvent } from "@/lib/antireject/events";
@@ -222,16 +222,18 @@ export async function checkRejectedAds(
     }
   }
 
-  const { data: knownRows, error } = await db.from("wh_rejected_ads").select("ad_id, account_id");
-  if (error) throw new Error(`wh_rejected_ads: ${error.message}`);
-  const firstRun = !(knownRows ?? []).some((r) => r.ad_id === SENTINEL);
+  // Весь список, а не первая тысяча: 02.12.2026 он её перерос, и непрочитанные строки каждый прогон
+  // считались новыми — один и тот же алерт раз в 15 минут.
+  const knownRows = await selectAll<{ ad_id: string; account_id: string }>((from, to) =>
+    db.from("wh_rejected_ads").select("ad_id, account_id").order("ad_id").range(from, to));
+  const firstRun = !knownRows.some((r) => r.ad_id === SENTINEL);
   // Новый кабинет TG в первый раз только запоминается, как таблица целиком в первый прогон:
   // иначе все давние отклонения пришли бы алертами разом. Отметка — своя на кабинет.
-  const tgSeen = new Set((knownRows ?? []).filter((r) => (r.ad_id as string).startsWith(`${SENTINEL}:`)).map((r) => r.account_id as string));
+  const tgSeen = new Set(knownRows.filter((r) => r.ad_id.startsWith(`${SENTINEL}:`)).map((r) => r.account_id));
   const tgNew = [...tg.keys()].filter((id) => !tgSeen.has(id));
-  const rows = (knownRows ?? []).filter((r) => !(r.ad_id as string).startsWith(SENTINEL));
-  const known = new Set(rows.map((r) => r.ad_id as string));
-  const knownAccount = new Map(rows.map((r) => [r.ad_id as string, r.account_id as string]));
+  const rows = knownRows.filter((r) => !r.ad_id.startsWith(SENTINEL));
+  const known = new Set(rows.map((r) => r.ad_id));
+  const knownAccount = new Map(rows.map((r) => [r.ad_id, r.account_id]));
 
   const diff = diffRejected(known, current, checked, knownAccount);
   const { gone } = diff;

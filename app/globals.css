@@ -188,12 +188,24 @@
      плотнее и сильнее размыто, для панели, календаря и окон. */
   .glass {
     position: relative;
+    isolation: isolate;
+    box-shadow: 0 10px 30px var(--glass-drop);
+  }
+  /* Заливка и размытие — на ::after, а не на самом элементе: элемент с backdrop-filter становится точкой
+     отсчёта для position: fixed внутри него, и календарь в окне крео открывался мимо кнопки (04.12.2026). */
+  .glass::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
     background-color: var(--glass);
     -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(1.6);
     backdrop-filter: blur(var(--glass-blur, 12px)) saturate(1.6);
-    box-shadow: 0 10px 30px var(--glass-drop);
   }
-  .glass-strong { --glass-blur: 24px; background-color: var(--glass-strong); }
+  .glass-strong { --glass-blur: 24px; }
+  .glass-strong::after { background-color: var(--glass-strong); }
   /* Кромка — рамка из градиента (маска оставляет 1px по краю). */
   .glass::before {
     content: "";

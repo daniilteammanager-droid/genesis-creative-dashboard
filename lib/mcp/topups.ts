@@ -214,7 +214,7 @@ const createTopupTool: Tool = {
     if (mode === "top" && !(Number(a.budget) > 0)) throw new ToolError(`У «${target}» комиссия ${pct}% сверху — укажи budget: сколько нужно на бюджет`);
     if (mode !== "top" && !(Number(a.amount) > 0)) throw new ToolError("Укажи amount — сумму перевода");
     if (!mode && typeof a.fee !== "number") throw new ToolError("Укажи fee — комиссию суммой, нет комиссии — 0");
-    const amount = feeCalc(mode ? { mode, pct } : null, Number(mode === "top" ? a.budget : a.amount)).amount;
+    const amount = feeCalc(mode ? { mode, pct } : null, Number(mode === "top" ? a.budget : a.amount), asset).amount;
     const address = w ? w.address : str(a.address);
     if (!TIMES.includes(Number(a.minutes))) throw new ToolError("Время на оплату — 0 (без срока), 15, 30, 60, 120, 360 или 1440 минут");
     const stop = guard(await listTopups(me.id, 50), { address, amount });

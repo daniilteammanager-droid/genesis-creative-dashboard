@@ -1,5 +1,5 @@
 import { addressFits, PAIRS, type Asset, type Network } from "./chain";
-import type { Fee } from "./fee";
+import type { Fee, FeeMode } from "./fee";
 
 // Настройки «Пополнений» (Decision 131): категория → «куда» → закреплённые кошельки. Чистые функции без
 // серверных зависимостей — ими пользуются страница, роуты и MCP. Хранение — lib/topups/settings.ts.
@@ -64,28 +64,44 @@ export function checkCategories(cats: Category[]): string | null {
   return null;
 }
 
-// Что переименовали — по id. Старые заявки и шаблоны переписываются на новые имена, иначе в аналитике
-// одно и то же «куда» разъедется на две строки. Сначала категории, потом «куда» — уже в новой категории.
-export interface Rename { kind: string; target?: string; to: { kind?: string; target?: string } }
+// Что переименовали: категории и «куда» — по id, кошельки — по адресу. Старые заявки и шаблоны переписываются на новые
+// имена, иначе в аналитике одно и то же «куда» разъедется на две строки, а шаблон потеряет свой кошелёк.
+// Сначала категории, потом «куда» и кошельки — уже под новыми именами.
+export interface Rename { kind: string; target?: string; wallet?: string; to: { kind?: string; target?: string; wallet?: string } }
+type Named = { name: string };
+function renamed<T extends Named>(was: T[], now: T[], key: (x: T) => string): [string, string][] {
+  const pairs = now.flatMap((x): [string, string][] => {
+    const same = was.filter((w) => key(w) === key(x));
+    return same.length && !same.some((w) => w.name === x.name.trim()) ? [[same[0].name, x.name.trim()]] : [];
+  });
+  // Новое имя — ещё чьё-то старое (А и Б поменяли местами): через временное, иначе две истории слились бы в одну (04.12.2026).
+  const old = new Set(pairs.map(([from]) => from));
+  const busy = pairs.filter(([, to]) => old.has(to));
+  return [...busy.map(([from]): [string, string] => [from, `~${from}`]), ...pairs.filter(([, to]) => !old.has(to)),
+    ...busy.map(([from, to]): [string, string] => [`~${from}`, to])];
+}
 export function renames(prev: Category[], next: Category[]): Rename[] {
-  const out: Rename[] = [];
-  const old = new Map(prev.map((c) => [c.id, c]));
+  const out: Rename[] = renamed(prev, next, (c) => c.id).map(([kind, to]) => ({ kind, to: { kind: to } }));
   for (const c of next) {
-    const p = old.get(c.id);
-    if (!p) continue;
-    if (p.name !== c.name.trim()) out.push({ kind: p.name, to: { kind: c.name.trim() } });
-  }
-  for (const c of next) {
-    const p = old.get(c.id);
-    if (!p) continue;
-    const was = new Map(p.targets.map((t) => [t.id, t.name]));
+    const was = prev.find((x) => x.id === c.id)?.targets ?? [], kind = c.name.trim();
+    for (const [target, to] of renamed(was, c.targets, (t) => t.id)) out.push({ kind, target, to: { target: to } });
     for (const t of c.targets) {
-      const name = was.get(t.id);
-      if (name !== undefined && name !== t.name.trim()) out.push({ kind: c.name.trim(), target: name, to: { target: t.name.trim() } });
+      const ws = was.find((x) => x.id === t.id)?.wallets ?? [];
+      for (const [wallet, to] of renamed(ws, t.wallets, (w) => `${w.asset} ${w.network} ${w.address.trim()}`)) out.push({ kind, target: t.name.trim(), wallet, to: { wallet: to } });
     }
   }
   return out;
 }
+
+// Сумма шаблона — то, что форма подставит в поле. Вид комиссии она берёт из настроек «куда», и «сверху» ждёт там бюджет, а
+// остальные — перевод: перевод в поле бюджета начислил бы комиссию второй раз (04.12.2026). Бюджет неизвестен — null, вводят сами.
+export const templateAmount = (r: { amount: number; fee: number; fee_mode?: FeeMode | null }, spot?: Target): number | null =>
+  spot?.fee?.mode !== "top" ? r.amount : r.fee_mode === "top" ? Math.round((r.amount - r.fee) * 1e9) / 1e9 : null;
+// У каких «куда» комиссия «сверху» появилась или пропала: суммы их шаблонов значат уже другое.
+export const topFlips = (prev: Category[], next: Category[]) => next.flatMap((c) => c.targets.filter((t) => {
+  const was = prev.find((x) => x.id === c.id)?.targets.find((x) => x.id === t.id);
+  return was && (was.fee?.mode === "top") !== (t.fee?.mode === "top");
+}).map((t) => ({ kind: c.name.trim(), target: t.name.trim() })));
 
 // Шаблон частой заявки — личный. wallet — подпись кошелька «куда» (адрес, монета и сеть — из настроек на момент
 // заявки), иначе свой asset / network / address. amount пусто — сумму вводят каждый раз.
@@ -96,15 +112,17 @@ export interface Template {
 
 // Что предложить сохранить шаблоном: за 30 дней три и больше одинаковых заявок («куда», адрес, монета, сумма),
 // а шаблона на это «куда» с этой суммой ещё нет. Одна подсказка — самая частая.
-type Own = { kind: string; target: string; address: string; asset: Asset; network: Network; amount: number; status: string; created_at: string };
+type Own = { kind: string; target: string; address: string; asset: Asset; network: Network; amount: number; fee: number; fee_mode?: FeeMode | null; status: string; created_at: string };
 export interface Suggest { kind: string; target: string; address: string; asset: Asset; network: Network; amount: number; n: number }
-export function suggestTemplate(rows: Own[], tpls: Pick<Template, "kind" | "target" | "amount">[], now = Date.now()): Suggest | null {
+export function suggestTemplate(rows: Own[], tpls: Pick<Template, "kind" | "target" | "amount">[], cats: Category[], now = Date.now()): Suggest | null {
   const from = now - 30 * 86_400_000;
   const by = new Map<string, Suggest>();
   for (const r of rows) {
     if (r.status === "rejected" || Date.parse(r.created_at) < from) continue;
-    const k = [r.kind, r.target, r.address, r.asset, r.network, r.amount].join("\u0000");
-    const s = by.get(k) ?? by.set(k, { kind: r.kind, target: r.target, address: r.address, asset: r.asset, network: r.network, amount: r.amount, n: 0 }).get(k)!;
+    const amount = templateAmount(r, findTarget(cats, r.kind, r.target));
+    if (amount === null) continue;
+    const k = [r.kind, r.target, r.address, r.asset, r.network, amount].join("\u0000");
+    const s = by.get(k) ?? by.set(k, { kind: r.kind, target: r.target, address: r.address, asset: r.asset, network: r.network, amount, n: 0 }).get(k)!;
     s.n++;
   }
   const have = (s: Suggest) => tpls.some((t) => t.kind === s.kind && t.target === s.target && t.amount === s.amount);

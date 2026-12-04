@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { STATUS, type Status } from "@/lib/tasks/tree";
+import { STATUS, TITLE_MAX, type Status } from "@/lib/tasks/tree";
 
 // Кружок статуса: клик — следующий (Надо → В работе → Готово).
 export function StatusDot({ status, onClick }: { status: Status; onClick?: () => void }) {
@@ -26,7 +26,7 @@ export function TitleInput({ value, placeholder, onKey, onDone }: {
   useEffect(() => { ref.current?.focus({ preventScroll: true }); ref.current?.select(); }, []);
   return (
     <input
-      ref={ref} defaultValue={value} placeholder={placeholder} aria-label="Название"
+      ref={ref} defaultValue={value} placeholder={placeholder} aria-label="Название" maxLength={TITLE_MAX}
       onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || !["Enter", "Tab", "Escape"].includes(e.key)) return;

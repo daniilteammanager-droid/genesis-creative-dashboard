@@ -1,5 +1,6 @@
 import type { MetaCampaignRow, MetaAdRow } from "./types";
-import { usdRate } from "@/lib/fx";
+import { mskDay } from "@/lib/day";
+import { fromMinor, usdRate } from "@/lib/fx";
 
 // Meta Marketing API client — direct Graph API, no third-party wrapper.
 // Pulls period-scoped spend/clicks/impressions per campaign/ad via the insights
@@ -45,6 +46,7 @@ export interface AdAccount {
   name: string;
   account_status: number;
   created_time?: string;
+  currency?: string;
 }
 
 // Meta hands back an `after` cursor even on the final page — only `paging.next` says there
@@ -184,7 +186,7 @@ async function discoverAccounts(token: string, scope?: AccountScope): Promise<Ad
   // render a report with zero spend and no indication anything was wrong.
   let discoveryError: Error | undefined;
   const [direct, businesses] = await Promise.all([
-    fetchEdgePaged<AdAccount>(token, "me", "adaccounts", "id,name,account_status,created_time").catch((e) => {
+    fetchEdgePaged<AdAccount>(token, "me", "adaccounts", "id,name,account_status,created_time,currency").catch((e) => {
       discoveryError = e;
       return [];
     }),
@@ -198,8 +200,8 @@ async function discoverAccounts(token: string, scope?: AccountScope): Promise<Ad
 
   const viaBusinesses = await mapWithConcurrency(businesses, CONCURRENCY, async (b) => {
     const [owned, client] = await Promise.all([
-      fetchEdgePaged<AdAccount>(token, b.id, "owned_ad_accounts", "id,name,account_status,created_time").catch(() => []),
-      fetchEdgePaged<AdAccount>(token, b.id, "client_ad_accounts", "id,name,account_status,created_time").catch(() => []),
+      fetchEdgePaged<AdAccount>(token, b.id, "owned_ad_accounts", "id,name,account_status,created_time,currency").catch(() => []),
+      fetchEdgePaged<AdAccount>(token, b.id, "client_ad_accounts", "id,name,account_status,created_time,currency").catch(() => []),
     ]);
     return [...owned, ...client];
   });
@@ -390,8 +392,8 @@ export async function fetchAdStatuses(token: string, scope?: AccountScope): Prom
   return new Map(perAccount.flat());
 }
 
-// Daily budget of every currently-ACTIVE campaign, in account-currency major units
-// (Meta returns daily_budget in minor units — cents for USD — hence the /100).
+// Daily budget of every currently-ACTIVE campaign, in USD (Meta returns daily_budget in minor
+// units of the account currency).
 // Some campaigns set their own budget (CBO); others delegate it to their ad sets (ABO),
 // in which case the campaign's own daily_budget is empty and we sum its active ad sets'
 // budgets instead. The ad sets edge is only queried for accounts that actually have an
@@ -413,15 +415,18 @@ async function fetchCampaignMetaForAccount(token: string, account: AdAccount): P
     );
     for (const a of adSets) {
       if (a.effective_status !== "ACTIVE" || !a.daily_budget) continue;
-      const cents = parseInt(a.daily_budget, 10) || 0;
-      adSetBudgetByCampaign.set(a.campaign_id, (adSetBudgetByCampaign.get(a.campaign_id) ?? 0) + cents);
+      const minor = parseInt(a.daily_budget, 10) || 0;
+      adSetBudgetByCampaign.set(a.campaign_id, (adSetBudgetByCampaign.get(a.campaign_id) ?? 0) + minor);
     }
   }
 
   const budgets: [string, number][] = [];
+  // Курс не пришёл — без бюджетов, но статусы остаются.
+  const rate = await usdRate(account.currency ?? "USD", mskDay()).catch(() => 0);
   for (const c of active) {
-    const cents = c.daily_budget ? parseInt(c.daily_budget, 10) || 0 : adSetBudgetByCampaign.get(c.id);
-    if (cents !== undefined && cents > 0) budgets.push([c.id, cents / 100]);
+    const minor = c.daily_budget ? parseInt(c.daily_budget, 10) || 0 : adSetBudgetByCampaign.get(c.id) ?? 0;
+    const usd = Math.round((fromMinor(String(minor), account.currency) ?? 0) * rate * 100) / 100;
+    if (usd > 0) budgets.push([c.id, usd]);
   }
   return { statuses, budgets };
 }

@@ -73,7 +73,7 @@ export async function POST(req: Request) {
       await warehouse().from("autoupload_drafts").delete().eq("id", b.id ?? "").eq("user_id", me.id);
       return NextResponse.json({ ok: true });
     }
-    if (b.op === "cancel") return NextResponse.json({ errors: await cancelJob(me.id, b.id ?? "") });
+    if (b.op === "cancel") return NextResponse.json({ errors: (await cancelJob(me.id, b.id ?? "")) ?? [] });
     if (!b.input) return fail("Нет сборки");
     const plan = await planFor(me, b.input);
     if (b.op === "preview") return NextResponse.json({ plan });

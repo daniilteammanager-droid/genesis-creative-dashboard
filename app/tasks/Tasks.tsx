@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Icon, seg, chip, Spinner } from "@/components/ui";
 import type { Board, Person } from "@/lib/tasks/store";
 import {
-  blank, byId, depth, diff, fromRows, insert, kids, layout, move, NEXT, patch, placeFree, removeBranch, roots, rows,
+  blank, byId, depth, diff, fromRows, insert, kids, layout, move, NEXT, patch, placeFree, push, removeBranch, roots, rows,
   type Row, type Task,
 } from "@/lib/tasks/tree";
 import Canvas from "./Canvas";
@@ -34,6 +34,7 @@ export default function Tasks({ me }: { me: string }) {
   const boardRef = useRef<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saving = useRef(false);
+  const queue = useRef(Promise.resolve());
   const past = useRef<Task[][]>([]);
   const group = useRef<string | null>(null);
   const [canUndo, setCanUndo] = useState(false);
@@ -53,30 +54,37 @@ export default function Tasks({ me }: { me: string }) {
   const [dialog, setDialog] = useState<Board | "new" | null>(null);
 
   /* ─── Сохранение ─── */
-  const flush = useCallback(async function run(): Promise<void> {
-    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
-    const board = boardRef.current;
-    if (!board) return;
-    if (saving.current) { timer.current = setTimeout(run, 300); return; }
-    const { insert, patch, changed, remove } = diff(saved.current, listRef.current);
-    if (!changed.length && !remove.length) return;
-    saving.current = true; setSaveState("saving");
-    try {
-      const r = await fetch("/api/tasks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ board, insert, patch, remove }) });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error ?? "Не сохранилось");
-      if (boardRef.current === board) {
-        for (const row of changed) saved.current.set(row.id, JSON.stringify(row));
-        for (const id of remove) saved.current.delete(id);
+  // По очереди: дождался flush — всё, что было на экране, отправлено (или видна ошибка).
+  const flush = useCallback(function run(): Promise<void> {
+    return (queue.current = queue.current.then(async () => {
+      if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+      const board = boardRef.current;
+      if (!board) return;
+      try {
+        await push(saved.current, listRef.current, async (d) => {
+          saving.current = true; setSaveState("saving");
+          const body = JSON.stringify({ board, ...d });
+          // keepalive — запрос переживёт закрытие вкладки; браузер разрешает его телу до 64 КБ.
+          const r = await fetch("/api/tasks", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: body.length < 30000 });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok && !j.gone) throw new Error(j.error ?? "Не сохранилось");
+          return j.gone ?? [];
+        });
+        setSaveState("ok");
+      } catch (e) {
+        setSaveState(e instanceof Error ? e.message : "Не сохранилось");
+        timer.current = setTimeout(run, 5000); // сеть моргнула — правки не теряем, пробуем ещё
+      } finally {
+        saving.current = false;
       }
-      setSaveState("ok");
-    } catch (e) {
-      setSaveState(e instanceof Error ? e.message : "Не сохранилось");
-      timer.current = setTimeout(run, 5000); // сеть моргнула — правки не теряем, пробуем ещё
-    } finally {
-      saving.current = false;
-    }
+    }));
   }, []);
+  const dirty = () => { const d = diff(saved.current, listRef.current); return d.changed.length + d.remove.length > 0; };
+  // Можно ли уйти с холста: сначала дописать. Не вышло — спросить: правки другого холста сюда не перенести.
+  const leave = useCallback(async () => {
+    await flush();
+    return !boardRef.current || !dirty() || window.confirm("Последние правки не сохранились. Уйти с холста без них?");
+  }, [flush]);
 
   // g — шаг истории: правки с одним g подряд (перетаскивание, новая задача с названием) — один шаг «Назад».
   const change = useCallback((fn: (l: Task[]) => Task[], g?: string) => {
@@ -125,15 +133,16 @@ export default function Tasks({ me }: { me: string }) {
     forget(); // пришло чужое — «Назад» откатил бы и его
   };
 
-  // Открыть холст: всё выделенное и свёрнутое — от прошлого холста, сбрасываем.
+  // Открыть холст: задачи, выделенное и свёрнутое — от прошлого холста, сбрасываем (иначе их правка ушла бы сюда).
   const openBoard = useCallback((id: string | null) => {
     boardRef.current = id; setBoardId(id);
+    listRef.current = []; setList([]); saved.current = new Map(); setLoadError(null);
     setSel(null); setPanel(false); setEditing(null); editingRef.current = null; setCollapsed(new Set()); forget();
     if (!id) return;
     try { localStorage.setItem(LAST_BOARD, id); } catch {}
     setLoading(true);
     fetchRows(id)
-      .then((rs) => { if (boardRef.current !== id) return; accept(rs); setLoadError(null); setFitSignal((n) => n + 1); })
+      .then((rs) => { if (boardRef.current !== id) return; accept(rs); setFitSignal((n) => n + 1); })
       .catch((e) => boardRef.current === id && setLoadError(e.message))
       .finally(() => boardRef.current === id && setLoading(false));
   }, []);
@@ -149,10 +158,10 @@ export default function Tasks({ me }: { me: string }) {
         try { last = localStorage.getItem(LAST_BOARD); } catch {}
         const ids = (j.boards as Board[]).map((b) => b.id);
         const want = [pick, boardRef.current, last].find((id) => id && ids.includes(id)) ?? ids[0] ?? null;
-        if (want !== boardRef.current) openBoard(want);
+        if (want !== boardRef.current && await leave()) openBoard(want);
       })
       .catch((e) => { setLoadError(e instanceof Error ? e.message : "Не загрузилось"); setLoading(false); }),
-  [openBoard]);
+  [openBoard, leave]);
   // ?board= — ссылка из Telegram на общий холст.
   useEffect(() => { void loadBoards(new URLSearchParams(location.search).get("board")); }, [loadBoards]);
 
@@ -162,11 +171,11 @@ export default function Tasks({ me }: { me: string }) {
     if (!boardId) return;
     const pull = async () => {
       const idle = () => !timer.current && !saving.current && !editingRef.current && boardRef.current === boardId;
-      if (document.visibilityState !== "visible" || !idle()) return;
-      const dirty = () => { const d = diff(saved.current, listRef.current); return d.changed.length + d.remove.length > 0; };
-      if (dirty()) return;
+      const was = listRef.current;
+      if (document.visibilityState !== "visible" || !idle() || dirty()) return;
       const rs = await fetchRows(boardId).catch(() => null);
-      if (!rs || !idle() || dirty()) return;
+      if (!rs || !idle() || listRef.current !== was) return; // успел поправить, пока грузилось, — ответ уже старый
+      setLoadError(null);
       const next = rows(fromRows(rs));
       if (next.length === saved.current.size && next.every((r) => saved.current.get(r.id) === JSON.stringify(r))) return; // ничего нового — история цела
       accept(rs);
@@ -176,7 +185,7 @@ export default function Tasks({ me }: { me: string }) {
     return () => { clearInterval(t); removeEventListener("focus", pull); };
   }, [boardId]);
 
-  const switchBoard = async (id: string) => { if (id === boardRef.current) return; await flush(); openBoard(id); };
+  const switchBoard = async (id: string) => { if (id !== boardRef.current && await leave()) openBoard(id); };
 
   /* ─── Быстрый ввод ─── */
   const create = (parent: string | null, after?: string | null, at?: { x: number; y: number }) => {
@@ -255,6 +264,7 @@ export default function Tasks({ me }: { me: string }) {
   const who = (id: string) => people.find((x) => x.id === id)?.name ?? "Бывший участник";
   const opts = { collapsed, hideDone };
   const selected = panel ? byId(list, sel) : undefined;
+  const closed = loading || (!!loadError && !list.length); // холст ещё не открылся — править нечего
 
   // Новая карта кнопкой — справа от всех, и холст вписывается, чтобы её было видно.
   const newMap = () => {
@@ -305,7 +315,7 @@ export default function Tasks({ me }: { me: string }) {
         <button type="button" className="btn btn-sm" onClick={undo} disabled={!canUndo} title="Отменить последнее действие (⌘Z)">
           <Icon name="undo" className="w-3.5 h-3.5" />Назад
         </button>
-        <button type="button" className="btn btn-primary btn-sm" onClick={newMap}>+ Карта</button>
+        <button type="button" className="btn btn-primary btn-sm" onClick={newMap} disabled={closed}>+ Карта</button>
       </div>
       {/* Подсказка и «Сохраняю…» в одной строке: отдельной строкой статус дёргал раскладку под пальцем. */}
       <p className="text-xs text-hint -mt-1 flex gap-3">
@@ -318,8 +328,8 @@ export default function Tasks({ me }: { me: string }) {
         </span>
       </p>
 
-      {loading && !list.length ? (
-        <div className="flex-1 grid place-items-center"><Spinner /></div>
+      {closed ? (
+        <div className="flex-1 grid place-items-center">{loading ? <Spinner /> : <p className="text-sm text-red-400">{loadError}</p>}</div>
       ) : view === "map" ? (
         <Canvas
           list={list} sel={sel} editing={editing} collapsed={collapsed} hideDone={hideDone} fitSignal={fitSignal} title={title} who={who}

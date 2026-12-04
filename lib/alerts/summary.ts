@@ -117,6 +117,11 @@ export async function troubleByOwner(since: string, label: Map<string, string>, 
   return [...by.values()];
 }
 
+// Сколько отчётов этого утра уже ушло в чат: в понедельник их четыре, и после сбоя посередине следующий прогон
+// продолжает с места, а не шлёт всё заново. Отметка «слот#2» — ушло два, просто «слот» — ушли все.
+export const sentReports = (slot: string, mark: string | null): number =>
+  mark?.startsWith(`${slot}#`) ? Number(mark.slice(slot.length + 1)) || 0 : 0;
+
 export async function runDailySummary(at: Date = new Date()): Promise<{ due: number; sent: number; failed: number }> {
   const db = warehouse();
   const day = mskDay(at), now = mskTime(at);
@@ -162,7 +167,11 @@ export async function runDailySummary(at: Date = new Date()): Promise<{ due: num
     if (me?.status === "active" && (me.role === "main" || me.role === "teamlead")) {
       try {
         texts ??= build(me);
-        for (const r of await texts) sent += await sendToLinks([link], r.message, r.button, "daily_summary");
+        const reports = await texts;
+        for (let i = sentReports(slot, link.summary_sent_slot); i < reports.length; i++) {
+          sent += await sendToLinks([link], reports[i].message, reports[i].button, "daily_summary");
+          await db.from("telegram_links").update({ summary_sent_slot: `${slot}#${i + 1}` }).eq("id", link.id);
+        }
       } catch (e) {
         // Слот не отмечаем: следующий прогон в пределах получаса попробует снова.
         failed++;

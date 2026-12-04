@@ -1,5 +1,5 @@
 import { countriesFromNames, type DolphinAdDay, type DolphinAdStatus, type DolphinCabinet } from "@/lib/dolphin/api";
-import { usdRate } from "@/lib/fx";
+import { fromMinor, usdRate } from "@/lib/fx";
 import type { EntityState } from "@/lib/warehouse/entities";
 
 // FB Tool как источник расхода Facebook (Decision 071).
@@ -82,7 +82,7 @@ async function stats(key: string, account: string, since: string, until: string,
 }
 
 // Дневные бюджеты живых кампаний, в долларах. Режим «ads» бюджетов не отдаёт — только
-// «campaigns» (daily_budget в центах валюты кабинета). Нужны чеку за сегодня, а не складу.
+// «campaigns» (daily_budget в минимальных единицах валюты кабинета). Нужны чеку за сегодня, а не складу.
 export async function fbtoolBudgets(key: string, account: string, day: string): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   const cabs = (await call<{ data?: { currency?: string; campaigns?: { data?: { id?: string; daily_budget?: string; effective_status?: string }[] } }[] }>(
@@ -91,7 +91,7 @@ export async function fbtoolBudgets(key: string, account: string, day: string): 
     const rate = await usdRate(cab.currency ?? "USD", day);
     for (const c of cab.campaigns?.data ?? []) {
       if (c.effective_status !== "ACTIVE" || !c.id || !(n(c.daily_budget) > 0)) continue;
-      out.set(String(c.id), Math.round((n(c.daily_budget) / 100) * rate * 100) / 100);
+      out.set(String(c.id), Math.round((fromMinor(c.daily_budget, cab.currency) ?? 0) * rate * 100) / 100);
     }
   }
   return out;
@@ -111,7 +111,7 @@ export async function fbtoolEntities(key: string, account: string, day: string):
   for (const cab of camps.data ?? []) {
     const acc = idOf(cab.account_id); accounts.add(acc);
     const rate = await usdRate(cab.currency ?? "USD", day);
-    const usd = (v?: string) => (n(v) > 0 ? Math.round((n(v) / 100) * rate * 100) / 100 : null);
+    const usd = (v?: string) => (n(v) > 0 ? Math.round((fromMinor(v, cab.currency) ?? 0) * rate * 100) / 100 : null);
     for (const c of cab.campaigns?.data ?? []) if (c.id) items.push({
       id: String(c.id), level: "campaign", accountId: acc, campaignId: String(c.id), adsetId: null, name: c.name ?? null,
       status: c.status ?? null, effective: c.effective_status ?? null, daily: usd(c.daily_budget), lifetime: usd(c.lifetime_budget),

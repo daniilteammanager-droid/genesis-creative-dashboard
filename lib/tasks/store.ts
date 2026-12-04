@@ -1,4 +1,4 @@
-import { warehouse } from "@/lib/warehouse/read";
+import { selectAll, warehouse } from "@/lib/warehouse/read";
 import type { Profile } from "@/lib/auth/types";
 import { escapeHtml, notify } from "@/lib/telegram/links";
 import { dashboardUrl } from "@/lib/alerts/autocheck";
@@ -72,17 +72,18 @@ async function access(me: Profile, id: string) {
 
 export async function loadTasks(me: Profile, board: string): Promise<Row[]> {
   await access(me, board);
-  const { data, error } = await warehouse().from("tasks")
+  const db = warehouse();
+  const data = await selectAll<Omit<Row, "parent"> & { parent_id: string | null }>((from, to) => db.from("tasks")
     .select("id, parent_id, title, sort, status, color, due, x, y, dx, dy, assignee").eq("board_id", board)
-    .order("sort").order("id").limit(MAX_TASKS);
-  if (error) throw new Error(error.message);
-  return (data ?? []).map(({ parent_id, ...r }) => ({ ...r, parent: parent_id }) as Row);
+    .order("sort").order("id").range(from, to));
+  return data.map(({ parent_id, ...r }) => ({ ...r, parent: parent_id }));
 }
 
-// Новые строки целиком, правки по полям и удалённые id одного холста. Чужую задачу (с другого
-// холста) не перепишет: id, занятый на другом холсте, — ошибка. Родитель — только с этого же холста,
-// ответственный — только хозяин или участник общего холста (на личном его нет).
-export async function saveTasks(me: Profile, board: string, rawInsert: unknown, rawPatch: unknown, rawRemove: unknown) {
+// Новые строки целиком, правки по полям и удалённые id одного холста — одной транзакцией (074_tasks_save.sql): чужую
+// задачу с другого холста не перепишет, кольца из задач не оставит. Ответственный — только хозяин или участник общего
+// холста; другой снимается, а не роняет всё сохранение (человека убрали, пока задачу возвращали через «Назад»).
+// Ответ — id родителей, которых на холсте уже нет: тогда не записано ничего (что дальше — push в tree.ts).
+export async function saveTasks(me: Profile, board: string, rawInsert: unknown, rawPatch: unknown, rawRemove: unknown): Promise<string[]> {
   const b = await access(me, board);
   const list = (v: unknown) => (Array.isArray(v) ? v : []);
   const insert = list(rawInsert).map(cleanRow);
@@ -90,46 +91,28 @@ export async function saveTasks(me: Profile, board: string, rawInsert: unknown, 
   const remove = list(rawRemove).filter(isId);
   if (insert.length + patch.length + remove.length > MAX_TASKS) throw new Error("Слишком много изменений за раз");
   const db = warehouse();
-  const { data: have, error } = await db.from("tasks").select("id, assignee").eq("board_id", board).limit(MAX_TASKS + 1);
-  if (error) throw new Error(error.message);
-  const was = new Map((have ?? []).map((r) => [r.id as string, r.assignee as string | null]));
-  const ids = new Set(was.keys());
-  const fresh = insert.filter((r) => !ids.has(r.id));
-  if (fresh.length) {
-    const { data: taken, error: e } = await db.from("tasks").select("id").in("id", fresh.map((r) => r.id));
-    if (e) throw new Error(e.message);
-    if (taken?.length) throw new Error("Задача с другого холста");
-  }
-  if (ids.size + fresh.length - remove.length > MAX_TASKS) throw new Error(`На холсте не больше ${MAX_TASKS} задач`);
-  for (const r of insert) ids.add(r.id);
-  for (const id of remove) ids.delete(id);
-  const all: Patch[] = [...insert, ...patch];
-  if (all.some((r) => r.parent && !ids.has(r.parent))) throw new Error("Родитель задачи не на этом холсте");
-  const assigned = all.filter((r) => r.assignee);
+  const have = await selectAll<{ id: string; assignee: string | null }>((from, to) =>
+    db.from("tasks").select("id, assignee").eq("board_id", board).order("id").range(from, to));
+  const was = new Map(have.map((r) => [r.id, r.assignee]));
+  const fresh = insert.filter((r) => !was.has(r.id));
+  if (was.size + fresh.length - remove.length > MAX_TASKS) throw new Error(`На холсте не больше ${MAX_TASKS} задач`);
+  const assigned = [...insert, ...patch].filter((r: Patch) => r.assignee);
   if (assigned.length) {
     const can = new Set([b.owner_id as string]);
     if (b.shared) {
-      const { data: m } = await db.from("task_board_members").select("user_id").eq("board_id", board);
+      const { data: m, error: e } = await db.from("task_board_members").select("user_id").eq("board_id", board);
+      if (e) throw new Error(e.message); // не узнали участников — не снимаем ответственных
       for (const x of m ?? []) can.add(x.user_id as string);
     }
-    if (assigned.some((r) => !b.shared || !can.has(r.assignee!))) throw new Error("Ответственный — только участник общего холста");
+    for (const r of assigned) if (!b.shared || !can.has(r.assignee!)) r.assignee = null;
   }
-  const now = new Date().toISOString();
-  if (insert.length) {
-    const { error: e } = await db.from("tasks").upsert(insert.map(({ parent, ...r }) => ({ ...r, parent_id: parent, board_id: board, updated_at: now })));
-    if (e) throw new Error(e.message);
-  }
-  if (patch.length) {
-    const { error: e } = await db.rpc("apply_task_patches", { p_board: board, p_rows: patch });
-    if (e) throw new Error(e.message);
-  }
-  if (remove.length) {
-    const { error: e } = await db.from("tasks").delete().eq("board_id", board).in("id", remove);
-    if (e) throw new Error(e.message);
-  }
+  const { data: gone, error } = await db.rpc("save_tasks", { p_board: board, p_insert: insert, p_patch: patch, p_remove: remove });
+  if (error) throw new Error(error.message);
+  if (gone?.length) return gone as string[];
   // Поручили задачу другому — ему в Telegram. Сбой Telegram правку не отменяет.
-  const handed = assigned.filter((r) => r.assignee !== me.id && was.get(r.id) !== r.assignee && !remove.includes(r.id));
+  const handed = assigned.filter((r) => r.assignee && r.assignee !== me.id && was.get(r.id) !== r.assignee && !remove.includes(r.id));
   if (handed.length) await tellAssigned(me, board, b.title as string, handed).catch(() => {});
+  return [];
 }
 
 async function tellAssigned(me: Profile, board: string, boardTitle: string, rows: Patch[]) {

@@ -16,12 +16,17 @@ assert.equal(buyerOfPage("Илья —  b6"), "b6");
 assert.equal(buyerOfPage("БАЙЕР — ШАБЛОН"), null);
 assert.ok(isTextBase("БАЗА ТЕКСТОВ") && !isTextBase("TEXTS БАЗА") && !isTextBase("ТЕКСТА БАЗА(конкуренты)"));
 
-// Хуки: «ES: … / RU: …» делятся по языку, строка без метки — всем.
+// Хуки: «ES: … / RU: …» делятся по языку, строка без метки — по буквам.
 const h = "ES: ¿Tienes una operación en pérdidas?\nRU: Сделка в минусе?";
 assert.equal(hooksIn(h, "ru"), "Сделка в минусе?");
 assert.equal(hooksIn(h, "es"), "¿Tienes una operación en pérdidas?");
 assert.equal(hooksIn(h, "en"), null);
-assert.equal(hooksIn("Oye, si llevas años con el EURUSD…", "ru"), "Oye, si llevas años con el EURUSD…");
+assert.equal(hooksIn("Oye, si llevas años con el EURUSD…", "ru"), null);
+assert.equal(hooksIn("Oye, si llevas años con el EURUSD…", "es"), "Oye, si llevas años con el EURUSD…");
+assert.equal(hooksIn("Торгуешь EURUSD?", "ru"), "Торгуешь EURUSD?");
+assert.equal(hooksIn("Торгуешь EURUSD?", "es"), null);
+assert.equal(hooksIn("N1 · ES: ¿Pierdes?\nRU: В минусе?", "ru"), "В минусе?");
+assert.equal(hooksIn("N1 · ES: ¿Pierdes?\nRU: В минусе?", "es"), "¿Pierdes?");
 
 // Строка из страницы Notion (форма ответа API, b2 t28).
 const rt = (s: string) => ({ type: "rich_text", rich_text: s.split("|").map((plain_text) => ({ plain_text })) });

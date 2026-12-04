@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { parseCommand, topicOf } from "./webhook";
 import { cleanEvents } from "./events";
 import { splitMessage } from "./api";
+import { sendToLinks } from "./links";
 
 const BOT = "GenesisDashBot";
 
@@ -41,4 +42,21 @@ assert.equal(topicOf({ chat, text: "/topic" }), null, "общая тема");
 assert.equal(topicOf({ chat, message_thread_id: 9, text: "ответ в группе без тем" }), null, "ответ на сообщение — ещё не тема");
 assert.deepEqual(parseCommand("/topic@GenesisDashBot", BOT), { cmd: "topic", arg: "" });
 
-console.log("telegram: команды разбираются, чужие боты и мусор отсекаются, длинное режется по блокам");
+// Сбой одного чата не останавливает остальные; не ушло никуда — ошибка идёт дальше, вызывающий повторит
+async function broadcast() {
+  process.env.TELEGRAM_BOT_TOKEN = "test";
+  const got: number[] = [];
+  globalThis.fetch = (async (_url: string, init: { body: string }) => {
+    const { chat_id } = JSON.parse(init.body);
+    if (chat_id === 1) return Response.json({ ok: false, error_code: 429, description: "Too Many Requests" }, { status: 429 });
+    if (chat_id === 2) throw new Error("сеть");
+    got.push(chat_id);
+    return Response.json({ ok: true, result: { message_id: 1 } });
+  }) as unknown as typeof fetch;
+  const links = (...ids: number[]) => ids.map((chat_id) => ({ id: String(chat_id), chat_id, thread_id: null }));
+  assert.equal(await sendToLinks(links(1, 2, 3, 4), "текст"), 2);
+  assert.deepEqual(got, [3, 4]);
+  await assert.rejects(sendToLinks(links(1), "текст"), /Too Many/);
+}
+
+broadcast().then(() => console.log("telegram: команды разбираются, чужие боты и мусор отсекаются, длинное режется по блокам, сбой одного чата не мешает остальным"));

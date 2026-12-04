@@ -132,18 +132,7 @@ export async function loadReportTree(
 ): Promise<ReportTreeResult> {
   const db = warehouse();
 
-  const { data: connected } = await db.from("buyer_connections").select("user_id");
-  const ids = [...new Set((connected ?? []).map((c) => c.user_id as string))];
-  const { data: profiles } = ids.length
-    ? await db.from("profiles").select("id, name, email, buyer_code").in("id", ids)
-    : { data: [] as { id: string; name: string | null; email: string; buyer_code: string | null }[] };
-
-  const buyers = (profiles ?? []).map((b) => ({
-    id: b.id as string,
-    label: (b.name as string) || (b.buyer_code as string) || (b.email as string),
-  }));
-
-  const { userIds: scope, accountIds } = await resolveScope(db, me, buyerFilter);
+  const { buyers, userIds: scope, accountIds } = await resolveScope(db, me, buyerFilter);
 
   const empty: ReportTreeResult = {
     since, until, nodes: [], buyers, isBuyer: me.role === "buyer",

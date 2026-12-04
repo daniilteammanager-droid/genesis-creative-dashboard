@@ -1,6 +1,7 @@
 // Самопроверка настроек «Пополнений»: npx tsx lib/topups/config.test.ts
 import assert from "node:assert/strict";
-import { checkCategories, DEFAULT, OTHER, renames, suggestTemplate, targetsOf, walletHints, type Category } from "./config";
+import { checkCategories, DEFAULT, OTHER, renames, suggestTemplate, targetsOf, templateAmount, topFlips, walletHints, type Category } from "./config";
+import { feeCalc } from "./fee";
 
 const TSR = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";   // настоящий формат TRC20 (адрес контракта USDT)
 const clone = (c: Category[]): Category[] => JSON.parse(JSON.stringify(c));
@@ -33,6 +34,36 @@ assert.deepEqual(renames(DEFAULT, next), [
 ]);
 assert.deepEqual(renames(DEFAULT, clone(DEFAULT)), []);
 
+// Переименования на заявках — тем же порядком, что saveCategories в базе. Обмен именами и цепочка историю не сливают.
+type Label = { kind: string; target: string; wallet?: string };
+const apply = (rows: Label[], prev: Category[], now: Category[]) => {
+  const out = rows.map((x) => ({ ...x }));
+  for (const s of renames(prev, now)) {
+    for (const x of out) if (x.kind === s.kind && (s.target === undefined || x.target === s.target) && (s.wallet === undefined || x.wallet === s.wallet)) Object.assign(x, s.to);
+  }
+  return out.map((x) => [x.kind, x.target, x.wallet].filter(Boolean).join(" · "));
+};
+const swap = clone(DEFAULT);
+swap[1].targets[0].name = "AbCard"; swap[1].targets[1].name = "Brocard";   // обмен
+swap[2].targets[0].name = "RentAcc"; swap[2].targets[1].name = "TSR"; swap[2].targets[2].name = "Новый";   // цепочка
+assert.deepEqual(apply([{ kind: "Карты", target: "Brocard" }, { kind: "Карты", target: "AbCard" }, { kind: "Карты", target: "Adpos" },
+  { kind: "Агенты", target: "T2A" }, { kind: "Агенты", target: "RentAcc" }, { kind: "Агенты", target: "TSR" }], DEFAULT, swap),
+["Карты · AbCard", "Карты · Brocard", "Карты · Adpos", "Агенты · RentAcc", "Агенты · TSR", "Агенты · Новый"]);
+const cats2 = clone(DEFAULT);
+cats2[1].name = "Агенты"; cats2[2].name = "Карты"; cats2[1].targets[0].name = "Brocard 2";
+assert.deepEqual(apply([{ kind: "Карты", target: "Brocard" }, { kind: "Агенты", target: "TSR" }], DEFAULT, cats2), ["Агенты · Brocard 2", "Карты · TSR"]);
+
+// Кошелёк переименовали — шаблон и заявка идут за адресом, в том числе когда два кошелька поменялись именами и «куда» тоже переименовано.
+const W = (name: string, address: string) => ({ name, asset: "USDT" as const, network: "TRC20" as const, address });
+const two = clone(DEFAULT), two2 = clone(DEFAULT);
+two[2].targets[2].wallets = [W("Основной", TSR), W("Запасной", "Tsecond")];
+two2[2].targets[2] = { ...two2[2].targets[2], name: "TSR агент", wallets: [W("Запасной", TSR), W("Основной", "Tsecond")] };
+const tw = [{ kind: "Агенты", target: "TSR", wallet: "Основной" }, { kind: "Агенты", target: "TSR", wallet: "Запасной" }];
+assert.deepEqual(apply(tw, two, two2), ["Агенты · TSR агент · Запасной", "Агенты · TSR агент · Основной"]);
+// Кошелёк убрали или у той же подписи другой адрес — это не переименование.
+two2[2].targets[2] = { ...two[2].targets[2], wallets: [W("Основной", "Tnew")] };
+assert.deepEqual(renames(two, two2), []);
+
 // Подсказки из истории: TSR 3 из 4 на один адрес — закрепить; «Кабинеты · Другое» 5 из 5 — отдельное «куда»;
 // отклонённые не считаются, «куда» с кошельком не подсказывается.
 const r = (kind: string, target: string, address: string, status = "paid") => ({ kind, target, address, asset: "USDT" as const, network: "TRC20" as const, status });
@@ -49,10 +80,29 @@ assert.equal(walletHints(rows, pinned).some((h) => h.target === "TSR"), false);
 
 // Шаблон: три одинаковые за 30 дней — подсказать; шаблон уже есть или заявки старые — нет.
 const now = Date.parse("2026-11-27T12:00:00Z");
-const own = (amount: number, day: string) => ({ ...r("Агенты", "TSR", TSR), amount, created_at: `${day}T10:00:00Z` });
+const own = (amount: number, day: string) => ({ ...r("Агенты", "TSR", TSR), amount, fee: 0, created_at: `${day}T10:00:00Z` });
 const mine = [own(1000, "2026-11-20"), own(1000, "2026-11-22"), own(1000, "2026-11-25"), own(500, "2026-11-25")];
-assert.deepEqual(suggestTemplate(mine, [], now), { kind: "Агенты", target: "TSR", address: TSR, asset: "USDT", network: "TRC20", amount: 1000, n: 3 });
-assert.equal(suggestTemplate(mine, [{ kind: "Агенты", target: "TSR", amount: 1000 }], now), null);
-assert.equal(suggestTemplate(mine.map((m) => ({ ...m, created_at: "2026-09-01T10:00:00Z" })), [], now), null);
+assert.deepEqual(suggestTemplate(mine, [], DEFAULT, now), { kind: "Агенты", target: "TSR", address: TSR, asset: "USDT", network: "TRC20", amount: 1000, n: 3 });
+assert.equal(suggestTemplate(mine, [{ kind: "Агенты", target: "TSR", amount: 1000 }], DEFAULT, now), null);
+assert.equal(suggestTemplate(mine.map((m) => ({ ...m, created_at: "2026-09-01T10:00:00Z" })), [], DEFAULT, now), null);
+
+// «Сверху» 8%: заявка 1 620 — это бюджет 1 500. В шаблон идёт бюджет, и форма снова считает 1 620, а не 1 749,60.
+const top = clone(DEFAULT);
+top[2].targets[2].fee = { mode: "top", pct: 8 };
+const agent = mine.slice(0, 3).map((m) => ({ ...m, amount: 1620, fee: 120, fee_mode: "top" as const }));
+const hint = suggestTemplate(agent, [], top, now)!;
+assert.equal(hint.amount, 1500);
+assert.equal(feeCalc(top[2].targets[2].fee!, hint.amount, "USDT").amount, 1620);
+assert.equal(suggestTemplate(agent, [{ kind: "Агенты", target: "TSR", amount: 1500 }], top, now), null);
+// Комиссию включили руками, в настройках её нет — в шаблоне перевод. Заявки без процента, а «сверху» появилось позже — не подсказываем.
+assert.equal(suggestTemplate(agent, [], DEFAULT, now)!.amount, 1620);
+assert.equal(suggestTemplate(mine, [], top, now), null);
+assert.equal(templateAmount({ amount: 5000, fee: 225, fee_mode: "deduct" }, top[2].targets[2]), null);
+assert.equal(templateAmount({ amount: 5000, fee: 225, fee_mode: "deduct" }, DEFAULT[1].targets[0]), 5000);
+// «Сверху» включили или выключили — суммы шаблонов этого «куда» вводят заново; процент поменяли — не трогаем.
+assert.deepEqual(topFlips(DEFAULT, top), [{ kind: "Агенты", target: "TSR" }]);
+assert.deepEqual(topFlips(top, DEFAULT), [{ kind: "Агенты", target: "TSR" }]);
+const top2 = clone(top); top2[2].targets[2].fee!.pct = 6;
+assert.deepEqual(topFlips(top, top2), []);
 
 console.log("topups config: ok");

@@ -241,6 +241,7 @@ const cancelAutoupload: Tool = {
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true, title: "Автозалив: отменить и удалить" },
   async run({ me }, a) {
     const errors = await cancelJob(me.id, str(a.job_id)).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
+    if (!errors) return { cancelling: true, note: "Залив как раз идёт: остановится на ближайшем шаге и удалит созданное сам. Итог — get_autoupload_jobs." };
     return errors.length ? { cancelled: true, not_deleted: errors } : { cancelled: true, note: "Кампании залива удалены." };
   },
 };

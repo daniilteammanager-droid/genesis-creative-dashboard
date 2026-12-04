@@ -24,3 +24,19 @@ export function usdRate(currency: string, day: string): Promise<number> {
   }
   return rates.get(key)!;
 }
+
+// Meta держит деньги (бюджет, ставку, баланс) в минимальных единицах валюты: у доллара это центы, у этих — сама валюта.
+// Список Meta (developers.facebook.com → Marketing API → Currency codes, offset 1), а не Intl: у Intl тайваньский доллар и
+// колон — с копейками, и справочник меняется с версией Node. Делили и умножали на 100 всегда — бюджет в донгах выходил в
+// 100 раз больше (04.12.2026).
+const NO_CENTS = new Set(["CLP", "COP", "CRC", "HUF", "IDR", "ISK", "JPY", "KRW", "PYG", "TWD", "VND"]);
+const minorPer = (currency: string | undefined) => (NO_CENTS.has((currency || "USD").toUpperCase()) ? 1 : 100);
+
+export function fromMinor(raw: string | undefined, currency: string | undefined): number | null {
+  if (raw === undefined || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n / minorPer(currency) : null;
+}
+
+// Обратно: сумма в валюте → минимальные единицы, как ждёт Meta.
+export const toMinor = (value: number, currency: string | undefined) => Math.round(value * minorPer(currency));

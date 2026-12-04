@@ -1,7 +1,7 @@
 // Самопроверка поиска оплаты. Запуск: npx tsx lib/topups/chain.test.ts
 // С LIVE=1 ещё и живой поиск в TronGrid / toncenter по известным переводам.
 import assert from "node:assert/strict";
-import { addressFits, bscRpc, exact, findPayment, matches, PAIRS, parseHash, tronHex } from "./chain";
+import { addressFits, bscRpc, exact, findPayment, hashForms, matches, PAIRS, parseHash, tronHex } from "./chain";
 
 // Точная сумма заявки: не округляется до копеек, без хвостовых нулей, лишний знак виден.
 assert.equal(exact(1000.4531, "USDT"), "1000.4531");
@@ -36,6 +36,10 @@ assert.equal(parseHash(`https://tronscan.org/#/transaction/${hex}`), hex);
 assert.equal(parseHash(`0x${hex}`), `0x${hex}`);
 assert.equal(parseHash("9SMlL0C3WbjAHcoeWf7t1hfbg/mVyUDbUQRekT2XZ94="), Buffer.from("9SMlL0C3WbjAHcoeWf7t1hfbg/mVyUDbUQRekT2XZ94=", "base64").toString("hex"));
 assert.equal(parseHash("оплатил"), null);
+// Один хэш заглавными, с 0x и без — один и тот же: вторую заявку им не закрыть.
+assert.equal(parseHash(hex.toUpperCase()), hex);
+assert.equal(parseHash(`https://bscscan.com/tx/0x${hex.toUpperCase()}`), `0x${hex}`);
+for (const h of [hex, `0x${hex}`, hex.toUpperCase(), `0x${hex.toUpperCase()}`]) assert.deepEqual(hashForms(h), [hex, `0x${hex}`]);
 
 assert.ok(addressFits("TRC20", "TNXoiAJ3dct8Fjg4M9fkLFh9S2v9TXc32G"));
 assert.ok(!addressFits("TRC20", "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI"));

@@ -1,7 +1,7 @@
 "use client";
 
 import { DatePicker } from "@/components/DatePicker";
-import { branchTasks, COLORS, depth, dirOf, kids, mapOf, STATUS, type Task } from "@/lib/tasks/tree";
+import { branchTasks, COLORS, depth, dirOf, kids, mapOf, STATUS, TITLE_MAX, type Task } from "@/lib/tasks/tree";
 import { seg } from "@/components/ui";
 import { StatusDot } from "./parts";
 import type { Person } from "@/lib/tasks/store";
@@ -30,7 +30,7 @@ export default function TaskPanel({ list, task: t, members, onChange, onCycle, o
         <span className="label truncate">{where}</span>
         <button type="button" onClick={onClose} title="Закрыть (Esc)" className="w-8 h-8 rounded-lg text-hint hover:text-white hover:bg-white/5">✕</button>
       </div>
-      <input key={t.id} className="field" defaultValue={t.title} aria-label="Название"
+      <input key={t.id} className="field" defaultValue={t.title} aria-label="Название" maxLength={TITLE_MAX}
              onChange={(e) => onChange({ title: e.target.value })}
              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
 
@@ -81,7 +81,7 @@ export default function TaskPanel({ list, task: t, members, onChange, onCycle, o
             <button type="button" onClick={() => onGo(s.id)} className={`flex-1 text-left ${s.status === "done" ? "line-through text-hint" : ""}`}>{s.title || "Без названия"}</button>
           </div>
         ))}
-        <input className="field" placeholder={`+ ${d === 0 ? "Направление" : "Подзадача"} и Enter`} aria-label="Новая подзадача"
+        <input className="field" placeholder={`+ ${d === 0 ? "Направление" : "Подзадача"} и Enter`} aria-label="Новая подзадача" maxLength={TITLE_MAX}
                onKeyDown={(e) => {
                  const v = e.currentTarget.value.trim();
                  if (e.key !== "Enter" || e.nativeEvent.isComposing || !v) return;

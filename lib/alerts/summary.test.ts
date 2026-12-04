@@ -1,6 +1,6 @@
 // Самопроверка утренней сводки. Запуск: npx tsx lib/alerts/summary.test.ts
 import assert from "node:assert/strict";
-import { morningPlan, summaryRich, summaryText } from "./summary";
+import { morningPlan, sentReports, summaryRich, summaryText } from "./summary";
 import { buyerLines, faceRows, facesRich } from "./faces";
 
 const HEAD = "<b>📊 Отчёт за 24.10</b>\n\n…\nИтого\n1 594,89 / …";
@@ -77,5 +77,9 @@ assert.match(sr, /<td>Артём Б<\/td><td align="right">100<\/td><td align="
 assert.match(sr, /<summary>⚠️ Кабинеты 3 · отклонения 1<\/summary>/);
 assert.match(sr, /<tr><td>Илья<\/td><td align="right">2<\/td><td align="right">1<\/td><\/tr>/);
 assert.match(summaryRich("", [], []), /✅ Без блокировок и отклонений/);
+
+// Понедельник, сбой на третьем отчёте: следующий прогон продолжает с третьего, а не шлёт всё заново
+const SLOT = "2026-12-07 09:00";
+assert.deepEqual([null, SLOT, `${SLOT}#2`, "2026-12-04 09:00#1"].map((m) => sentReports(SLOT, m)), [0, 0, 2, 0]);
 
 console.log("summary: отчёт по лицам сверху, баеры по расходу, прочерки, проблемы по владельцам, экранирование, утро по будням и понедельник — верно");

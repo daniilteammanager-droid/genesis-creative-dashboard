@@ -11,7 +11,8 @@ import type { Profile } from "@/lib/auth/types";
 // упёрлись в лимит кабинета). Кабинет, который ждёт лимита, очередь не держит — идёт следующий залив.
 
 const db = () => warehouse();
-const LEASE_MS = 290_000;
+// Дольше, чем живёт функция (maxDuration 300 с): иначе второй проход начнётся, пока первый ещё создаёт.
+const LEASE_MS = 310_000;
 
 // userId — чьи кабинеты и ключ (у джуна — его баер), actorId — кто нажал (060_junior.sql).
 export async function createJob(userId: string, plan: Plan, actorId = userId): Promise<string> {
@@ -73,28 +74,35 @@ async function runJob(id: string, blocked: Record<string, string>, budgetMs: num
   const job = await lease(id);
   if (!job) return;
   job.state = { ...(job.state ?? { created: [], media: {}, accounts: {} } satisfies JobState), blocked };
-  const patch: Record<string, unknown> = { lease_until: null };
+  const st = job.state;
+  const patch: Record<string, unknown> = { lease_until: null, state: st };
   try {
     if (await advance(job, Date.now() + budgetMs)) patch.status = "created";
+    st.retries = 0;
   } catch (e) {
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 1000);
     // Временный сбой Meta: до 3 раз подряд — продолжит крон через минуту (у Артёма 10/20/40 с).
-    const st = job.state;
-    if (e instanceof MetaError && e.transient && st && (st.retries ?? 0) < 3) {
+    if (e instanceof MetaError && e.transient && (st.retries ?? 0) < 3) {
       st.retries = (st.retries ?? 0) + 1;
-      patch.state = st;
-      patch.stage = `Meta временно не ответила — повторю (${st.retries}/3): ${msg}`;
+      patch.stage = `Временный сбой — повторю (${st.retries}/3): ${msg}`;
     } else {
       patch.status = "failed";
       patch.error = msg;
-      patch.state = st;
     }
   }
-  await db().from("autoupload_jobs").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+  const { data, error } = await db().from("autoupload_jobs").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id).eq("status", "creating").select("id");
+  if (error || data?.length) return;
+  // Отменили, пока проход шёл: что создано, знает только он — он и удаляет. Статус сверяем явно: удалять можно только отменённое.
+  const { data: cancelled } = await db().from("autoupload_jobs").select("id").eq("id", id).eq("status", "cancelling").maybeSingle();
+  if (cancelled) await finishCancel(job);
 }
 
 // Крон раз в минуту: незаконченные заливы — дальше, у каждого человека свой первый в очереди.
 export async function runOpenJobs(budgetMs: number): Promise<number> {
+  // Отмена, которую некому закончить: проход или запрос оборвался посреди удаления.
+  const { data: stuck } = await db().from("autoupload_jobs").select("id, user_id, plan, status, state, stage, error")
+    .eq("status", "cancelling").lt("updated_at", new Date(Date.now() - LEASE_MS).toISOString());
+  for (const j of stuck ?? []) await finishCancel(j as Job);
   const { data } = await db().from("autoupload_jobs").select("user_id").eq("status", "creating").order("created_at");
   const deadline = Date.now() + budgetMs;
   for (const userId of new Set((data ?? []).map((j) => j.user_id as string))) {
@@ -116,15 +124,22 @@ export async function resumeJob(userId: string, id: string): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
-export async function cancelJob(userId: string, id: string): Promise<string[]> {
-  const { data } = await db().from("autoupload_jobs").update({ status: "cancelling", stage: "Удаляю созданное" })
-    .eq("id", id).eq("user_id", userId).in("status", ["creating", "created", "failed"])
-    .select("id, user_id, plan, status, state, stage, error").maybeSingle();
+// null — залив как раз идёт: проход увидит отмену на ближайшем шаге, остановится и удалит созданное сам.
+// Удалилось не всё — отменить можно ещё раз.
+export async function cancelJob(userId: string, id: string): Promise<string[] | null> {
+  const { data } = await db().from("autoupload_jobs").update({ status: "cancelling", stage: "Удаляю созданное", updated_at: new Date().toISOString() })
+    .eq("id", id).eq("user_id", userId).or("status.in.(creating,created,failed),and(status.eq.cancelled,error.not.is.null)")
+    .select("id, user_id, plan, status, state, stage, error, lease_until").maybeSingle();
   if (!data) throw new Error("Задание не найдено или уже отменено");
-  const errors = await cancelCreated(data as Job);
+  return Date.parse(data.lease_until ?? "") > Date.now() ? null : finishCancel(data as Job);
+}
+
+async function finishCancel(job: Job): Promise<string[]> {
+  const errors = await cancelCreated(job).catch((e) => [e instanceof Error ? e.message : String(e)]);
   await db().from("autoupload_jobs").update({
-    status: "cancelled", stage: errors.length ? "Удалено не всё" : "Кампании удалены", error: errors.join("; ") || null, updated_at: new Date().toISOString(),
-  }).eq("id", id);
+    status: "cancelled", stage: errors.length ? "Удалено не всё" : "Кампании удалены", error: errors.join("; ") || null, state: job.state,
+    lease_until: null, updated_at: new Date().toISOString(),
+  }).eq("id", job.id);
   return errors;
 }
 

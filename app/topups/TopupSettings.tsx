@@ -214,8 +214,8 @@ export default function TopupSettings({ categories, rows, onSaved }: { categorie
         <p className="text-xs text-hint">
           {!t.fee ? "Без процента — разовый сбор вписывают в форме суммой, справкой."
             : t.fee.mode === "deduct"
-              ? `Из суммы — платёжка снимает процент с перевода: перевели 5 000 — зайдёт ${feeCalc(t.fee, 5000).net.toLocaleString("ru-RU")}.`
-              : `Сверху — агент добавляет процент к бюджету: на бюджет 1 500 — переводим ${feeCalc(t.fee, 1500).amount.toLocaleString("ru-RU")}.`}
+              ? `Из суммы — платёжка снимает процент с перевода: перевели 5 000 — зайдёт ${feeCalc(t.fee, 5000, "USDT").net.toLocaleString("ru-RU")}.`
+              : `Сверху — агент добавляет процент к бюджету: на бюджет 1 500 — переводим ${feeCalc(t.fee, 1500, "USDT").amount.toLocaleString("ru-RU")}.`}
           {" "}В форме подставится сам, для одной заявки его можно поменять.
         </p>
       </div>

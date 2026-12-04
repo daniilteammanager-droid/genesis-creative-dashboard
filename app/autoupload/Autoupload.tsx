@@ -432,7 +432,7 @@ export default function Autoupload() {
                   {j.error && <p className="text-[11px] text-red-300 mt-0.5">{j.error}</p>}
                 </div>
                 <span className="text-[11px] px-2 py-1 rounded-full border border-line text-zinc-300 shrink-0">{STATUS[j.status] ?? j.status}</span>
-                {["creating", "created", "failed"].includes(j.status) && j.done.campaigns > 0 && (
+                {(["creating", "created", "failed"].includes(j.status) || (j.status === "cancelled" && j.error)) && j.done.campaigns > 0 && (
                   <button type="button" onClick={() => cancel(j.id)} className={`btn border-red-900/40 text-red-300 shrink-0`}>Отменить и удалить</button>
                 )}
               </div>

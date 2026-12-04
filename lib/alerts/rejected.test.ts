@@ -1,6 +1,6 @@
 // Самопроверка антиотклона. Запуск: npx tsx lib/alerts/rejected.test.ts
 import assert from "node:assert/strict";
-import { diffRejected, fromDolphin, isRejected, reasonOf, rejectionText, toRejected } from "./rejected";
+import { checkRejectedAds, diffRejected, fromDolphin, isRejected, reasonOf, rejectionText, toRejected } from "./rejected";
 
 // DISAPPROVED — всегда; WITH_ISSUES — только с замечаниями ревью
 assert.equal(isRejected({ id: "1", effective_status: "DISAPPROVED" }), true);
@@ -42,4 +42,24 @@ assert.match(text, /K&amp;1/);
 assert.match(text, /CAB3456/);
 assert.match(text, /Meta не вернула причину/);
 
-console.log("rejected: отклонения отличаются от мелочей, новые и одобренные считаются верно");
+// В списке больше тысячи строк: известное отклонение — не новое (02–04.12.2026 повторный алерт шёл каждые 15 минут).
+// Сеть подменена: база отдаёт не больше 1000 строк за запрос, как Supabase.
+async function longList() {
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "http://db.test";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "test";
+  const rows = [{ ad_id: "__initialized__", account_id: "" }, ...Array.from({ length: 1500 }, (_, i) => ({ ad_id: String(100000 + i), account_id: "111" }))];
+  const writes: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    if (url.hostname !== "db.test") return json({ data: rows.slice(1).map((r) => ({ id: r.ad_id, effective_status: "DISAPPROVED" })) });
+    if ((init?.method ?? "GET") !== "GET") { writes.push(`${init!.method} ${url.pathname}`); return json([]); }
+    const from = Number(url.searchParams.get("offset") ?? 0), n = Math.min(1000, Number(url.searchParams.get("limit") ?? 1000));
+    return json(url.pathname.endsWith("/wh_rejected_ads") ? rows.slice(from, from + n) : []);
+  }) as typeof fetch;
+  const r = await checkRejectedAds(new Map([["111", "t"]]));
+  assert.deepEqual([r.rejected, r.fresh, r.firstRun, r.failedAccounts], [1500, 0, false, 0]);
+  assert.deepEqual(writes, [], "ничего нового — ни строк, ни событий, ни удалений");
+}
+
+longList().then(() => console.log("rejected: отклонения отличаются от мелочей, новые и одобренные считаются верно"));

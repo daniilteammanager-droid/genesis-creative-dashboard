@@ -5,6 +5,8 @@ import { escapeHtml, sendToLinks } from "@/lib/telegram/links";
 import { facesMessage, loadFaces, reportButton, type Rich } from "./faces";
 import { mskDay, mskStamp, mskTime } from "@/lib/day";
 import type { Profile } from "@/lib/auth/types";
+import { seatOf } from "@/lib/auth/server";
+import { juniorAreas } from "@/lib/nav";
 
 // Авточек: живой чек за сегодня в привязанный чат по расписанию привязки.
 // Шлёт прогон склада «сегодня», а он идёт раз в 15 минут — отсюда и шаг времени.
@@ -95,6 +97,14 @@ interface LinkRow {
   check_times: string[]; check_group: ScheduleGroup; check_sent_slot: string | null;
 }
 
+// Чьи цифры в чеке: у джуна — его баера, как на странице, и только пока ему открыты Checks (04.12.2026: с профилем
+// джуна как есть загрузчики отдавали бы цифры всей команды — они режут только роль «баер»).
+async function checkSeat(me: Profile | undefined): Promise<Profile | null> {
+  if (me?.status !== "active") return null;
+  const seat = await seatOf(me);
+  return seat && (me.role !== "junior" || juniorAreas(me.junior_areas, seat).includes("/check")) ? seat : null;
+}
+
 export async function runAutocheck(at: Date = new Date()): Promise<{ due: number; sent: number; failed: number }> {
   const db = warehouse();
   const { data, error } = await db.from("telegram_links")
@@ -116,9 +126,9 @@ export async function runAutocheck(at: Date = new Date()): Promise<{ due: number
   const faces = new Map<string, ReturnType<typeof loadFaces>>();
   let sent = 0, failed = 0;
   for (const { link, slot } of due) {
-    const me = profileOf.get(link.user_id);
+    const me = await checkSeat(profileOf.get(link.user_id));
     // Отключённому — ничего, но слот отмечаем, чтобы не перебирать его каждый прогон.
-    if (me?.status === "active") {
+    if (me) {
       try {
         let text: string | Rich, button: Record<string, unknown>;
         if (link.check_group === "faces") {
@@ -135,7 +145,7 @@ export async function runAutocheck(at: Date = new Date()): Promise<{ due: number
         }
         const n = await sendToLinks([link], text, button, "autocheck");
         sent += n;
-        await db.from("check_log").insert({ user_id: me.id, kind: "schedule", text: typeof text === "string" ? text : text.text, sent: n });
+        await db.from("check_log").insert({ user_id: link.user_id, kind: "schedule", text: typeof text === "string" ? text : text.text, sent: n });
       } catch (e) {
         // Слот не отмечаем: следующий прогон в пределах получаса попробует снова.
         failed++;

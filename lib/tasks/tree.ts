@@ -165,12 +165,15 @@ export function placeFree(l: Task[], id: string, opts: LayoutOpts): Task[] {
 // Что отправить в базу. saved — последнее сохранённое, id → JSON строки. sort — место среди
 // соседей, поэтому вставка двигает только соседей. Новые строки уходят целиком, изменённые —
 // только изменившимися полями: двое на общем холсте не затирают друг другу разные поля.
+// Поля всегда в одном порядке: строки сравниваются текстом, а у новой задачи и у той же из базы порядок был
+// разный — страница принимала свою задачу за чужую правку и сбрасывала «Назад».
 export function rows(l: Task[]): Row[] {
   const n = new Map<string | null, number>();
   return l.map((t) => {
     const sort = n.get(t.parent) ?? 0;
     n.set(t.parent, sort + 1);
-    return { ...t, sort };
+    const r: Row = { ...t, sort };
+    return Object.fromEntries((["id", ...FIELDS] as const).map((k) => [k, r[k]])) as unknown as Row;
   });
 }
 export type Patch = Partial<Row> & { id: string };
@@ -188,6 +191,21 @@ export function diff(saved: Map<string, string>, l: Task[]) {
   }
   return { insert, patch, changed, remove: [...saved.keys()].filter((id) => !ids.has(id)) };
 }
+// Отправить разницу; всё записано — она попадает в saved. send отвечает id родителей, которых на холсте уже нет: кто-то
+// удалил ветку, пока в неё добавляли. Тогда ветка уходит ещё раз вместе с задачей — чужое удаление её не забирает.
+export async function push(saved: Map<string, string>, l: Task[], send: (d: { insert: Row[]; patch: Patch[]; remove: string[] }) => Promise<string[]>) {
+  for (;;) {
+    const { insert, patch, changed, remove } = diff(saved, l);
+    if (!changed.length && !remove.length) return;
+    const gone = await send({ insert, patch, remove });
+    if (!gone.length) {
+      for (const r of changed) saved.set(r.id, JSON.stringify(r));
+      for (const id of remove) saved.delete(id);
+      return;
+    }
+    if (!gone.filter((id) => saved.delete(id)).length) throw new Error("Родитель задачи не на этом холсте");
+  }
+}
 // Обратно из базы: строки в порядке массива (родители и соседи — по sort).
 export function fromRows(rs: Row[]): Task[] {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -201,6 +219,7 @@ export const isId = (v: unknown): v is string => typeof v === "string" && UUID.t
 
 // Строка (или правка по полям) из браузера → то, что можно положить в базу. Мусор — ошибка,
 // а не тихая правка. В правке остаются только присланные поля.
+export const TITLE_MAX = 2000;
 const FIELDS = ["parent", "title", "sort", "status", "color", "due", "x", "y", "dx", "dy", "assignee"] as const;
 export function cleanPatch(raw: unknown): Patch {
   const r = (raw ?? {}) as Record<string, unknown>;
@@ -211,14 +230,16 @@ export function cleanPatch(raw: unknown): Patch {
 }
 export function cleanRow(raw: unknown): Row {
   const r = (raw ?? {}) as Record<string, unknown>;
-  return { ...Object.fromEntries(FIELDS.map((k) => [k, null])), ...cleanPatch(raw), sort: int(r.sort) ?? 0, title: String(r.title ?? "").slice(0, 300) } as Row;
+  return { ...Object.fromEntries(FIELDS.map((k) => [k, null])), ...cleanPatch(raw), sort: int(r.sort) ?? 0, title: clean("title", r.title) } as Row;
 }
 function clean(k: (typeof FIELDS)[number], v: unknown): unknown {
   switch (k) {
     case "parent": case "assignee":
       if (v != null && !isId(v)) throw new Error(k === "parent" ? "Неверный родитель задачи" : "Неверный ответственный");
       return v ?? null;
-    case "title": return String(v ?? "").slice(0, 300);
+    case "title":
+      if (String(v ?? "").length > TITLE_MAX) throw new Error(`Название — до ${TITLE_MAX} знаков`); // не режем: конец пропал бы молча
+      return String(v ?? "");
     case "status":
       if (v != null && !STATUS.some(([s]) => s === v)) throw new Error("Неверный статус");
       return v ?? null;
