@@ -1,4 +1,4 @@
-import { warehouse, selectAll } from "@/lib/warehouse/read";
+import { warehouse, selectAll, selectIn, inParts } from "@/lib/warehouse/read";
 import { NO_CABINETS, resolveScope } from "@/lib/warehouse/accounts";
 import type { Profile } from "@/lib/auth/types";
 import { faceInName } from "@/lib/warehouse/check";
@@ -78,9 +78,9 @@ export async function loadTrafficReport(me: Profile, since: string, until: strin
   const spent = new Set(days.map((d) => (d.ad_name ?? "").trim()));
   const orphans = [...new Set(pairs.map((p) => p.ad_name.trim()).filter((n) => n && !spent.has(n)))];
   const history: Day[] = [];
-  for (let i = 0; i < orphans.length && owner.size; i += 200) {
-    history.push(...await selectAll<Day>((from, to) => db.from("wh_ad_days").select(COLS)
-      .in("ad_name", orphans.slice(i, i + 200)).in("account_id", [...owner.keys()]).lt("date", since)
+  for (const part of owner.size ? inParts(orphans) : []) {
+    history.push(...await selectIn<Day>([...owner.keys()], (acc, from, to) => db.from("wh_ad_days").select(COLS)
+      .in("ad_name", part).in("account_id", acc).lt("date", since)
       .order("date").order("ad_id").range(from, to)));
   }
   const spend = [...await toRows(days), ...await toRows(history, true)];
@@ -183,11 +183,11 @@ async function allTimeOf(db: ReturnType<typeof warehouse>, cells: Cell[], userId
     return out.get(k) ?? out.set(k, { buyer, creo, sums: { spend: 0, impr: 0, clicks: 0, subs: 0, dia: 0, deps: 0, rev: 0 }, geos: {}, active: null }).get(k)!;
   };
   const days: Day[] = [], torro: TorroRow[] = [];
-  for (let i = 0; i < names.length; i += 200) {
-    const part = names.slice(i, i + 200);
+  // Имена и кабинеты — пачками по длине адреса (inParts): 472 кабинета команды и 200 имён одним .in() не влезали.
+  for (const part of inParts(names)) {
     const [d, pairs] = await Promise.all([
-      selectAll<Day>((from, to) =>
-        db.from("wh_ad_days").select(`${COLS}, date`).in("ad_name", part).in("account_id", accounts)
+      selectIn<Day>(accounts, (acc, from, to) =>
+        db.from("wh_ad_days").select(`${COLS}, date`).in("ad_name", part).in("account_id", acc)
           .order("date").order("ad_id").range(from, to)),
       selectAll<{ user_id: string; campaign_name: string; ad_name: string } & Crm>((from, to) =>
         db.from("wh_crm_pairs").select("user_id, campaign_name, ad_name, subscribers, dialogs, dep_count, dep_sum, redep_sum").in("user_id", userIds).in("ad_name", part)
@@ -212,12 +212,12 @@ async function allTimeOf(db: ReturnType<typeof warehouse>, cells: Cell[], userId
   // Реджекты: тот же разбор, что у get_rejects (Decision 123) — текущие отклонения + история, только Meta.
   // ponytail: вся история этих кабинетов (на 24.11 — ~1,3 тыс. объявлений на команду); вырастет — фильтр по именам в запрос.
   const [current, events, ents] = await Promise.all([
-    selectAll<CurrentRow>((from, to) => db.from("wh_rejected_ads").select("ad_id, account_id, ad_name, campaign_name, adset_name, status, reason, first_seen_at")
-      .in("account_id", accounts).order("ad_id").range(from, to)),
-    selectAll<EventRow>((from, to) => db.from("antireject_events").select("created_at, kind, ad_id, account_id, ad_name, campaign_name, actor, text, ok, status")
-      .in("account_id", accounts).order("created_at").order("id").range(from, to)),
-    selectAll<{ account_id: string; name: string | null; effective_status: string | null; source: string; missing: boolean }>((from, to) =>
-      db.from("wh_entities").select("account_id, name, effective_status, source, missing").eq("level", "ad").in("account_id", accounts)
+    selectIn<CurrentRow>(accounts, (acc, from, to) => db.from("wh_rejected_ads").select("ad_id, account_id, ad_name, campaign_name, adset_name, status, reason, first_seen_at")
+      .in("account_id", acc).order("ad_id").range(from, to)),
+    selectIn<EventRow>(accounts, (acc, from, to) => db.from("antireject_events").select("created_at, kind, ad_id, account_id, ad_name, campaign_name, actor, text, ok, status")
+      .in("account_id", acc).order("created_at").order("id").range(from, to)),
+    selectIn<{ account_id: string; name: string | null; effective_status: string | null; source: string; missing: boolean }>(accounts, (acc, from, to) =>
+      db.from("wh_entities").select("account_id, name, effective_status, source, missing").eq("level", "ad").in("account_id", acc)
         .order("entity_id").range(from, to)),
   ]);
   const rejects = countRejects(merge(current, events).map((a) => {

@@ -45,3 +45,28 @@ export async function selectAll<T>(
   }
   return out;
 }
+
+// PostgREST повторяет адрес запроса в заголовке ответа Content-Location, а fetch в Node не принимает заголовки
+// ответа длиннее 16 КБ: длинный .in() падает «fetch failed» (UND_ERR_HEADERS_OVERFLOW). 472 кабинета команды —
+// уже 11,75 КБ адреса, с 200 именами крео — 15,5 КБ («Отчёты» по всем баерам, 03.12.2026). Список для .in() —
+// пачками не длиннее max знаков в адресе; два списка в одном запросе — по max каждый, вместе с запасом.
+export function inParts(xs: string[], max = 4000): string[][] {
+  const out: string[][] = [];
+  let len = max;
+  for (const x of xs) {
+    const n = encodeURIComponent(`"${x}",`).length;
+    if (len + n > max) { out.push([]); len = 0; }
+    out[out.length - 1].push(x);
+    len += n;
+  }
+  return out;
+}
+
+// selectAll по длинному списку: запрос на каждую пачку inParts, строки вместе (порядок — внутри пачки).
+export async function selectIn<T>(
+  xs: string[],
+  build: (part: string[], from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>
+): Promise<T[]> {
+  const parts = await Promise.all(inParts(xs).map((part) => selectAll<T>((from, to) => build(part, from, to))));
+  return parts.flat();
+}
