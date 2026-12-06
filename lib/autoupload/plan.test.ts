@@ -8,6 +8,8 @@ assert.equal(cabCode({ id: "1094001613557777", name: "без кода" }), "CAB7
 assert.equal(codeForGeo("vid-storytell-t31-v1-b2-es-ar", "MEX"), "vid-storytell-t31-v1-b2-es-mx");
 assert.equal(codeForGeo("vid-storytell-t31-v1-b2-es-", "ESP"), "vid-storytell-t31-v1-b2-es-es");
 assert.equal(codeForGeo("videoM2FXtoro", "ESP"), "videom2fxtoro");
+assert.equal(codeForGeo("vid-motion-t108-v1-b1-es-es", "ECU"), "vid-motion-t108-v1-b1-es-ec");
+assert.equal(codeForGeo("vid-cartoon-t12-v3-b1-es-es.mp4", "MEX"), "vid-cartoon-t12-v3-b1-es-mx");
 const url = trackedUrl("https://land.example/x?utm=1&b=999", 9567, "123");
 assert.ok(url.startsWith("https://land.example/x?utm=1&b=9567&pixel=123&campaign_id={{campaign.id}}"));
 assert.equal(zonedToUtc("2026-10-27T09:00", "Europe/Moscow"), "2026-10-27T06:00:00.000Z");

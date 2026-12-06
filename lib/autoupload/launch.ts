@@ -149,7 +149,7 @@ async function adoptVideos(token: string, accountId: string, keys: string[], sta
     const r = await graph<{ data?: { id: string; title?: string; status?: { video_status?: string } }[]; paging?: { next?: string; cursors?: { after?: string } } }>(
       token, `act_${accountId}/advideos`, { fields: "id,title,status", limit: "200", ...(after ? { after } : {}) });
     for (const v of r.data ?? []) {
-      const t = v.title?.toLowerCase();
+      const t = v.title?.toLowerCase().replace(/\.(mp4|mov)$/, "");   // залитое руками Ads Manager называет с расширением
       if (t && !titles.has(t) && /ready|complete|published/i.test(String(v.status?.video_status ?? ""))) titles.set(t, v.id);
     }
     after = r.paging?.next ? r.paging.cursors?.after : undefined;

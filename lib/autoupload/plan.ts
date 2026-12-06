@@ -18,7 +18,8 @@ export const CTAS = ["LEARN_MORE", "SIGN_UP", "MESSAGE_PAGE"];
 export const EU_GEOS = new Set(["ESP"]);
 export const DSA_DEFAULT = "Roman B.";
 
-const CODE_RE = /^(vid|stat)-(storytell|checklist|balance|signal|qa|edit|live|lifestyle)-t\d+-v\d+-b\d+-(es|en|pt|ru)(?:-([a-z]{2})?)?$/i;
+// Подход — любой (motion, cartoon… — Артём 05.12.2026: новые подходы оставались с хвостом -es-es в Латаме).
+const CODE_RE = /^(vid|stat)-([a-z0-9]+)-t\d+-v\d+-b\d+-([a-z]{2})(?:-([a-z]{2})?)?$/i;
 
 export interface CreativeInput { key: string; code: string; kind: "video" | "image" }
 export interface SharedAdset { id: string; target: string; customAudienceId?: string; label?: string; creatives: CreativeInput[] }

@@ -119,7 +119,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     if (!path.endsWith("/adcreatives")) made.push(`${path} ${b.get("name")}`);
     return Response.json({ id: `id${++n}` });
   }
-  if (path.endsWith("/advideos")) return Response.json({ data: [{ id: "vid9", title: "vid-storytell-t76-v110-b1-es-es", status: { video_status: "ready" } }] });
+  if (path.endsWith("/advideos")) return Response.json({ data: [{ id: "vid9", title: "VID-storytell-t76-v110-b1-es-es.MP4", status: { video_status: "ready" } }] });
   if (path.endsWith("/adspixels")) return Response.json({ data: [{ id: "px" }] });
   if (path === "vid9") return Response.json({ status: { video_status: "ready" } });
   if (path === "vid9/thumbnails") return Response.json({ data: [{ uri: "https://thumb" }] });
