@@ -14,6 +14,7 @@ import { HoverTip } from "@/components/HoverTip";
 import AiPanel, { VERDICT, type Verdict } from "./AiPanel";
 import { CreoLink } from "@/components/CreoModal";
 import { Busy, chip, seg } from "@/components/ui";
+import TgAds from "./TgAds";
 
 // Отчёт по трафику (Decision 098): Баер → страна → крео за любой период, из склада.
 // Крео оцениваем по ROMI и этапу теста — правила и цвета в lib/traffic-report/build.ts.
@@ -134,6 +135,11 @@ const favKey = (buyerId: string, creo: string) => `${buyerId}\u0000${creo}`;
 export default function TrafficReportPage() {
   const [range, setRange] = useState(PERIODS[0].range);
   const [buyer, setBuyer] = useState("all");
+  const [tab, setTab] = useState<"traffic" | "tg">("traffic");
+  const [tgBuyers, setTgBuyers] = useState<{ id: string; label: string }[]>([]);
+  useEffect(() => {
+    fetch("/api/traffic-report/tgads?list=1").then((r) => (r.ok ? r.json() : { buyers: [] })).then((j) => setTgBuyers(j.buyers ?? [])).catch(() => {});
+  }, []);
   const [data, setData] = useState<TrafficReport | null>(null);
   const [err, setErr] = useState<string | null>(null);
   // Прежние цифры не стираем: пока едет ответ на новый период или баера, они приглушены (Busy).
@@ -249,6 +255,14 @@ export default function TrafficReportPage() {
       <div className="w-full">
         <h1 className="page-title mb-2">Отчёт по трафику</h1>
         <p className="text-sm text-hint mb-6">Баер → страна → крео. Крео оцениваем по ROMI и этапу теста.</p>
+        {/* Вкладка TG Ads (Decision 140) — только у кого на «Команде» подключена таблица депов TG Ads. */}
+        {tgBuyers.length > 0 && (
+          <div className="seg mb-5" role="group" aria-label="Вид отчёта">
+            <button onClick={() => setTab("traffic")} {...seg(tab === "traffic")}>По трафику</button>
+            <button onClick={() => setTab("tg")} {...seg(tab === "tg")}>TG Ads · депы из таблицы</button>
+          </div>
+        )}
+        {tab === "tg" && tgBuyers.length > 0 ? <TgAds buyers={tgBuyers} /> : (<>
 
         <div data-tour="traffic-periods" className="flex flex-wrap items-center gap-2 mb-3">
           <DateRange since={range.since} until={range.until} onChange={(since, until) => pick({ since, until })} />
@@ -420,6 +434,7 @@ export default function TrafficReportPage() {
             который не лёг на связки (связки за день не обновились), чтобы итог баера совпадал с Torro.
           </p>
         </section>
+        </>)}
       </div>
       {aiOpen && (
         <AiPanel buyerId={aiOpen.buyerId} buyerLabel={aiOpen.buyer} creo={aiOpen.creo} onClose={() => setAiOpen(null)}

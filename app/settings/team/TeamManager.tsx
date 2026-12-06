@@ -8,11 +8,12 @@ import { seg } from "@/components/ui";
 import { areasFor } from "@/lib/nav";
 import JuniorAccess from "../JuniorAccess";
 
-// Две таблицы баера: General 3.0 (старый формат) и 4.0 (новый). Каждая — своё
-// поле профиля и своя пара аргументов admin_update_profile.
+// Таблицы баера: General 3.0 (старый формат), 4.0 (новый) и депы TG Ads (Decision 140, вкладка в «Отчётах»).
+// Каждая — своё поле профиля и своя пара аргументов admin_update_profile.
 const SHEET_FIELDS = {
-  gr:  { label: "General 3.0", column: "gr_spreadsheet_id",  set: "p_gr_sheet",  clear: "p_clear_gr" },
-  gr4: { label: "General 4.0", column: "gr4_spreadsheet_id", set: "p_gr4_sheet", clear: "p_clear_gr4" },
+  gr:    { label: "General 3.0", column: "gr_spreadsheet_id",   set: "p_gr_sheet",    clear: "p_clear_gr" },
+  gr4:   { label: "General 4.0", column: "gr4_spreadsheet_id",  set: "p_gr4_sheet",   clear: "p_clear_gr4" },
+  tgads: { label: "Депы TG Ads", column: "tgads_deps_sheet_id", set: "p_tgads_sheet", clear: "p_clear_tgads" },
 } as const;
 type SheetField = keyof typeof SHEET_FIELDS;
 
@@ -94,7 +95,7 @@ export default function TeamManager({ people, meId }: { people: Profile[]; meId:
       const res = await fetch("/api/sheets/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ spreadsheetId: draft }),
+        body: JSON.stringify({ spreadsheetId: draft, kind: which }),
       });
       ok = res.ok;
       if (!ok) {

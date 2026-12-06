@@ -6,11 +6,13 @@ import { listSheetTitles } from "@/lib/general-report/googleSheets";
 
 
 
-export async function verifySheet(spreadsheetId: string): Promise<string | null> {
+// need — листы, без которых таблица не та (у депов TG Ads — четыре листа депов).
+export async function verifySheet(spreadsheetId: string, need: string[] = []): Promise<string | null> {
   try {
     const titles = await listSheetTitles(spreadsheetId);
     if (titles.length === 0) return "Таблица открылась, но в ней нет ни одного листа";
-    return null;
+    const miss = need.filter((t) => !titles.includes(t));
+    return miss.length ? `В таблице нет ${miss.length > 1 ? "листов" : "листа"} ${miss.map((t) => `«${t}»`).join(", ")}` : null;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;

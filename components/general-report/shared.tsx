@@ -104,13 +104,14 @@ export const GRANULARITIES: { id: Granularity; label: string }[] = [
 
 // Карточка итога — одна на весь дашборд: Главная, Отчёты, Live Manager, GR 3.0/4.0, легаси.
 // Ряд карточек — класс `stats` (globals.css): сам заполняется при любом их числе.
-export function SummaryCard({ label, value, tone, valueClass }: { label: string; value: string; tone?: "good" | "bad"; valueClass?: string }) {
+export function SummaryCard({ label, value, tone, valueClass, sub }: { label: string; value: string; tone?: "good" | "bad"; valueClass?: string; sub?: string }) {
   return (
     <div className="card px-4 py-3.5 min-w-0">
       <p className="label truncate">{label}</p>
       <p className={`mt-1.5 text-xl font-semibold tabular-nums truncate ${
         valueClass ?? (tone === "good" ? "text-green-400" : tone === "bad" ? "text-red-400" : "text-white")
       }`} title={value}>{value}</p>
+      {sub && <p className="mt-1 text-xs text-hint truncate" title={sub}>{sub}</p>}
     </div>
   );
 }

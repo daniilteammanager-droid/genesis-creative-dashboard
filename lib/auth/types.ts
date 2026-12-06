@@ -22,6 +22,8 @@ export interface Profile {
   gr_spreadsheet_id: string | null;
   // Таблица баера General 4.0 — отдельно от 3.0, оба отчёта живут рядом.
   gr4_spreadsheet_id: string | null;
+  // Таблица депов TG Ads (Decision 140): вкладка в «Отчётах». В PROFILE_COLS её нет — читает «Команда» и отчёт.
+  tgads_deps_sheet_id?: string | null;
   status: "active" | "disabled";
   // Прошёл обучалку; null — покажем при входе (Decision 078).
   onboarded_at: string | null;

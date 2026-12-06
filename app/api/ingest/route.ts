@@ -18,6 +18,7 @@ import { runModerationWeekly } from "@/lib/ai/moderationRun";
 import { runTaskReminders } from "@/lib/tasks/store";
 import { tickAutopause } from "@/lib/autopause/run";
 import { syncTexts } from "@/lib/texts/sync";
+import { syncAllTgads } from "@/lib/tgads-report/sync";
 
 // Точка входа для крона. Дёргает её VPS, на которой уже крутится воркер: у
 // бесплатного тарифа Vercel крон запускается раз в сутки, а нам нужен час и чаще.
@@ -56,10 +57,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: e instanceof Error ? e.message : "Ошибка" }, { status: 500 });
     }
   }
-  // General 4.0 — таблицы в свою базу раз в 15 минут (Decision 084).
+  // General 4.0 — таблицы в свою базу раз в 15 минут (Decision 084). Тем же прогоном — таблицы депов TG Ads баеров
+  // и сверка их TG ID с Torro (Decision 140): не уложились в 150 с — остальные TG ID на следующем.
   if (raw === "gr4") {
     try {
-      return NextResponse.json({ kind: "gr4", ...(await syncGr4()) });
+      const gr4 = await syncGr4();
+      const tgads = await syncAllTgads(150_000).catch((e) => `error: ${e instanceof Error ? e.message : e}`);
+      return NextResponse.json({ kind: "gr4", ...gr4, tgads });
     } catch (e) {
       return NextResponse.json({ error: e instanceof Error ? e.message : "Ошибка" }, { status: 500 });
     }
