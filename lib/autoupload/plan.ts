@@ -4,7 +4,7 @@
 //   кампания  CAB####_ДД.ММ_ВОРОНКА_МАРКЕР_GEO_ЛЕНДИНГ_ЛИЦО_N (или свой шаблон)
 //   адсет     СТРАНА_АУДИТОРИЯ[_МЕТКА]_TEST1
 //   объявление — код креатива, двухбуквенный хвост гео пересобран под страну кампании.
-// Ссылка — MVP-лендинг Torro с параметрами трекинга (b, pixel, {{campaign.id}} …).
+// Ссылка — MVP-лендинг Torro с параметрами трекинга (b, pixel, {{campaign.id}} …); своя ссылка баера — как есть.
 // Чистые функции: Meta здесь не трогается (это launch.ts).
 
 export const GEOS = ["ESP", "ARG", "MEX", "COL", "CHL", "PER", "PRY", "URY", "ECU", "PAN"] as const;
@@ -117,6 +117,17 @@ export function trackedUrl(raw: string, buyerId: number | null, pixelId: string)
   return `${base}?${[...keep, ...add].join("&")}${hash ? `#${hash}` : ""}`;
 }
 
+// Трекинг — только у ссылки из списка MVP Torro баера (mvp; нет списка — у всех, как было). Своя ссылка — в объявление
+// ровно как есть: метки в ней баер ставит сам (08.12.2026: дашборд дописывал b, pixel, campaign_name… и переставлял их).
+const urlKey = (v: string) => { try { return new URL(clean(v)).toString(); } catch { return clean(v); } };
+function adUrl(raw: string, mvp: Set<string> | null, buyerId: number | null, pixelId: string): string {
+  if (!mvp || mvp.has(urlKey(raw))) return trackedUrl(raw, buyerId, pixelId);
+  let u: URL;
+  try { u = new URL(clean(raw)); } catch { throw new Error("Ссылка указана неверно"); }
+  if (u.protocol !== "https:") throw new Error("Ссылка должна начинаться с https://");
+  return clean(raw);
+}
+
 // Шаблон имени, как у Артёма: {{CAB}} {{GEO}} {{N}} … Неизвестный токен — ошибка, а не
 // «{{ЧТО-ТО}}» в имени кампании.
 export const NAME_TOKENS = ["CAB", "ACCOUNT_CODE", "ACCOUNT_ID", "DATE", "GEO", "FACE", "ACTOR", "FUNNEL", "MARKER", "LANDER", "N", "SET", "CREATIVE", "ADSET_N"];
@@ -136,7 +147,8 @@ const positive = (v: unknown, msg: string) => {
   return Math.round(n * 1e6) / 1e6;
 };
 
-export function buildPlan(input: PlanInput, accounts: Map<string, AccountInfo>, torroBuyerId: number | null): Plan {
+export function buildPlan(input: PlanInput, accounts: Map<string, AccountInfo>, torroBuyerId: number | null, mvpUrls?: string[]): Plan {
+  const mvp = mvpUrls ? new Set(mvpUrls.map(urlKey)) : null;
   const ids = [...new Set(input.accountIds.map((x) => clean(x).replace(/^act_/, "")).filter((x) => /^\d+$/.test(x)))];
   if (!ids.length) throw new Error("Выбери хотя бы один кабинет");
   const pixelId = clean(input.pixelId);
@@ -210,7 +222,7 @@ export function buildPlan(input: PlanInput, accounts: Map<string, AccountInfo>, 
       campaigns.push({
         accountId, cab, geo, actor, set: row.set ?? null, pixelId, pageId,
         name: tpl ? fillName(tpl, tokens, where) : `${cab}_${date}_${funnel}_${marker}_${geo}_${lander}_${actor}_${n}`,
-        landingUrl: trackedUrl(row.landingUrl, torroBuyerId, pixelId), budgetUsd: budget, bidCapUsd: bidCap,
+        landingUrl: adUrl(row.landingUrl, mvp, torroBuyerId, pixelId), budgetUsd: budget, bidCapUsd: bidCap,
         startLocal: `${clean(input.date)}T${time}`,
         dsa: EU_GEOS.has(geo) ? DSA_DEFAULT : null, adsets,
       });

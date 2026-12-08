@@ -70,4 +70,14 @@ const aboSet = [{ ...row, key: "s1", adsetBudgets: ["10", "15"] }];
 const aboRows = rowsFor(true, aboSet, twoAdsets, new Set(), { [childKey("s1", "a1", c2.key)]: { adsetBudget: "33" } });
 const abo1 = buildPlan({ ...input, abo: true, oneToOne: true, accountIds: ["111"], adsets: twoAdsets, campaigns: aboRows }, accounts, 9567);
 assert.deepEqual(abo1.campaigns.map((c) => c.adsets[0].budgetUsd), [10, 33, 15]);
+// Своя ссылка — как есть, ссылка из списка MVP — с трекингом (баер, 08.12.2026).
+const ownUrl = "https://academiabaques.com/l?utm_source={{site_source_name}}&fbclid={fbclid}&utm_placement={{placement}}&campaign_id={{campaign.id}}&adset_id={{adset.id}}&ad_id={{ad.id}}&adset_name={{adset.name}}&utm_campaign={{campaign.name}}&ad_name={{ad.name}}";
+const mvpList = ["https://academiabaques.com/sq3mgKyY", row.landingUrl];
+const linkOf = (landingUrl: string) => buildPlan({ ...input, accountIds: ["111"], campaigns: [{ ...row, landingUrl }] }, accounts, 5183, mvpList).campaigns[0].landingUrl;
+assert.equal(linkOf(ownUrl), ownUrl);
+assert.equal(linkOf(` ${ownUrl} `), ownUrl);
+assert.ok(linkOf("https://academiabaques.com/sq3mgKyY").startsWith("https://academiabaques.com/sq3mgKyY?b=5183&pixel=9&campaign_id={{campaign.id}}"));
+assert.ok(linkOf("https://l.example/a").startsWith("https://l.example/a?b=5183&pixel=9&"));
+assert.throws(() => linkOf("http://academiabaques.com/l?x=1"), /https/);
+assert.ok(p.campaigns[0].landingUrl.includes("b=9567&pixel=9"), "без списка MVP — трекинг у всех, как было");
 console.log("autoupload plan: ok");

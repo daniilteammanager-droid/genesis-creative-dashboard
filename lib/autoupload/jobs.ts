@@ -1,7 +1,7 @@
 import { warehouse } from "@/lib/warehouse/read";
 import { accountsLeft, advance, cancelCreated, isBlocked, MetaError, type Job, type JobState } from "./launch";
 import { buildPlan, type Plan, type PlanInput } from "./plan";
-import { myAccounts, myCreatives, stemOf } from "./options";
+import { myAccounts, myCreatives, myLandings, stemOf } from "./options";
 import { getConnection } from "@/lib/connections/store";
 import type { Profile } from "@/lib/auth/types";
 
@@ -28,7 +28,10 @@ export async function planFor(me: Profile, input: PlanInput): Promise<Plan> {
   // Креативы — только свои из Медиатеки: ключ из формы сверяется заново. Ключ в форме
   // устаревает: воркер пережимает X.mov в X.mp4 и удаляет .mov, сборка лежит с прошлой недели —
   // тот же файл ищем по имени без расширения, а чего нет совсем — называем поимённо.
-  const lib = await myCreatives(me);
+  // Ссылки MVP Torro — чтобы отличить их от своей ссылки баера: трекинг дописывается только к ним (buildPlan).
+  const [lib, landings] = await Promise.all([myCreatives(me), myLandings(me).catch((e: Error) => {
+    throw new Error(`Torro не отдал ссылки MVP (${e.message}) — не понять, какая ссылка своя. Попробуй ещё раз.`);
+  })]);
   const own = new Set(lib.map((c) => c.key));
   const byStem = new Map(lib.map((c) => [`${c.kind}|${stemOf(c.key)}`, c.key]));
   const missing: string[] = [];
@@ -41,7 +44,7 @@ export async function planFor(me: Profile, input: PlanInput): Promise<Plan> {
     throw new Error(`Нет в твоей Медиатеке: ${[...new Set(missing)].join(", ")}. Файл удалили или переименовали — убери его из адсета и добавь заново из Медиатеки.`);
   }
   const conn = await getConnection(me.id).catch(() => null);
-  return buildPlan(input, accounts, conn?.torroBuyerId ?? null);
+  return buildPlan(input, accounts, conn?.torroBuyerId ?? null, landings.map((l) => l.url));
 }
 
 async function lease(id: string): Promise<Job | null> {
