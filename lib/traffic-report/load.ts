@@ -3,7 +3,7 @@ import { NO_CABINETS, resolveScope } from "@/lib/warehouse/accounts";
 import type { Profile } from "@/lib/auth/types";
 import { faceInName } from "@/lib/warehouse/check";
 import { buyerCodeIn, parseName, textNoOf } from "@/lib/creatives/code";
-import { addCrm, cellsOf, countRejects, geoOf, noCrm, REST, splitCells, type Cell, type CellCrm, type Rejects, type Sums, type SpendRow, type TorroRow } from "./build";
+import { addCrm, cellsOf, countRejects, creoGeo, geoOf, noCrm, REST, splitCells, type Cell, type CellCrm, type Rejects, type Sums, type SpendRow, type TorroRow } from "./build";
 import { merge, policiesOf, type CurrentRow, type EventRow } from "@/lib/mcp/rejects";
 import { creativeOfTitle, geoOfTitle, regionOfCabinet } from "@/lib/tgads/names";
 
@@ -83,6 +83,9 @@ export async function loadTrafficReport(me: Profile, since: string, until: strin
       .in("ad_name", part).in("account_id", acc).lt("date", since)
       .order("date").order("ad_id").range(from, to)));
   }
+  // Кампания депа без расхода и там, и там: её страну знает её же прошлый расход — таргет, а не имя (Андрей 02.12: кампании
+  // «…_AR_…» с таргетом на Мексику; объявления в них переименованы под Мексику, и по старому имени объявления их не найти).
+  history.push(...await campaignHints(db, torro, [...days, ...history], [...owner.keys()], since));
   const spend = [...await toRows(days), ...await toRows(history, true)];
 
   // Что Torro по кампаниям дал сверх связок за тот же день — «не разнесено» у баера.
@@ -112,6 +115,21 @@ export async function loadTrafficReport(me: Profile, since: string, until: strin
 
 type Day = { user_id: string; account_id: string | null; ad_name: string; adset_id: string | null; campaign_name: string | null; source: string; spend: number | string; impressions: number; clicks: number; date?: string };
 const COLS = "user_id, account_id, ad_name, adset_id, campaign_name, source, spend, impressions, clicks";
+
+// Расход кампаний Torro, которых нет среди known: только подсказка страны (цифры нулями, toRows(…, true)). Нужен лишь
+// кампаниям с цифрами Torro у объявления с хвостом гео (`torroCreo`): без отбора это 1 200+ старых кампаний и +7 с на отчёт.
+async function campaignHints(db: ReturnType<typeof warehouse>, torro: TorroRow[], known: Day[], accounts: string[], before?: string): Promise<Day[]> {
+  const have = new Set(known.map((d) => (d.campaign_name ?? "").trim()));
+  const need = [...new Set(torro.filter((t) => (t.subs || t.dia || t.deps || t.rev) && creoGeo(t.ad))
+    .map((t) => t.campaign.trim()).filter((c) => c && !have.has(c)))];
+  if (!need.length || !accounts.length) return [];
+  // Кабинеты и имена — пачками по длине адреса (inParts, selectIn): длинный .in() роняет fetch.
+  const parts = await Promise.all(inParts(need).map((part) => selectIn<Day>(accounts, (acc, from, to) => {
+    const q = db.from("wh_ad_days").select(COLS).in("campaign_name", part).in("account_id", acc);
+    return (before ? q.lt("date", before) : q).order("date").order("ad_id").range(from, to);
+  })));
+  return parts.flat();
+}
 type ToRows = (days: Day[], hint?: boolean) => Promise<SpendRow[]>;
 
 // Строки склада → строки расхода отчёта: баер — за кем кабинет, страна — таргет адсета (Decision 045), иначе имя
@@ -177,6 +195,9 @@ async function allTimeOf(db: ReturnType<typeof warehouse>, cells: Cell[], userId
   const names = [...new Set(cells.filter((c) => c.geo !== REST).map((c) => c.creo))];
   const accounts = [...owner.keys()];
   if (!names.length || !accounts.length) return [];
+  // Крео «…-es-ar» берёт и Torro старых объявлений «…-es-es» в Аргентине (torroCreo): читаем оба имени.
+  // ponytail: другой старый хвост (Андрей: «-es-ar» в Мексике) — только если его имя тоже есть в периоде; иначе всё время без хвоста депов.
+  const read = [...new Set(names.flatMap((n) => { const m = /^(.+-es)-([a-z]{2})$/.exec(n); return m && m[2] !== "es" ? [n, `${m[1]}-es`] : [n]; }))];
   const out = new Map<string, CreoAllTime>();
   const slot = (buyer: string, creo: string) => {
     const k = `${buyer}\u0000${creo}`;
@@ -184,7 +205,7 @@ async function allTimeOf(db: ReturnType<typeof warehouse>, cells: Cell[], userId
   };
   const days: Day[] = [], torro: TorroRow[] = [];
   // Имена и кабинеты — пачками по длине адреса (inParts): 472 кабинета команды и 200 имён одним .in() не влезали.
-  for (const part of inParts(names)) {
+  for (const part of inParts(read)) {
     const [d, pairs] = await Promise.all([
       selectIn<Day>(accounts, (acc, from, to) =>
         db.from("wh_ad_days").select(`${COLS}, date`).in("ad_name", part).in("account_id", acc)
@@ -196,7 +217,7 @@ async function allTimeOf(db: ReturnType<typeof warehouse>, cells: Cell[], userId
     days.push(...d);
     for (const p of pairs) torro.push({ buyer: label.get(p.user_id) ?? p.user_id, campaign: p.campaign_name, ad: p.ad_name, ...torroOf(p) });
   }
-  const life = cellsOf(await toRows(days), torro);
+  const life = cellsOf([...await toRows(days), ...await toRows(await campaignHints(db, torro, days, accounts), true)], torro);
   const meta = new Set<string>();   // «баер × крео», что крутились в Facebook: у них реджекты считаем, у TG Ads — нет
   for (const c of [...cells, ...life]) if (c.platform === "fb") meta.add(`${c.buyer}\u0000${c.creo}`);
   for (const c of life) {
@@ -236,5 +257,5 @@ async function allTimeOf(db: ReturnType<typeof warehouse>, cells: Cell[], userId
     const k = `${c.buyer}\u0000${c.creo}`;
     if (meta.has(k)) c.rejects = rejects.get(k) ?? { n: 0, ads: 0, now: 0, reasons: [] };
   }
-  return [...out.values()];
+  return [...out.values()].filter((c) => wanted.has(c.creo));
 }

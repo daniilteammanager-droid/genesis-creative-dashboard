@@ -155,6 +155,16 @@ export const creoName = (ad: string) => {
   return !s || /^\{\{|^not_exists$/i.test(s) ? NO_MARK : s;
 };
 
+// Крео депа Torro. Хвост гео в имени объявления не совпал со страной залива: автозалив до 05.12.2026 (b8510d3) лил «…-es-es»
+// в Латам, Андрей 02.12 залил «…-es-ar» в Мексику. Имена в складе переписаны под таргет 09.12.2026, но Meta их уже не поменять
+// (кабинеты в бане), и Torro шлёт депы со старых объявлений под именем клика. Деп кампании другой страны идёт к крео с хвостом
+// этой страны, где лежит его расход. Расход под старым именем в этой стране у баера был — имя как есть, иначе расход и депы
+// разошлись бы по двум строкам.
+export function torroCreo(ad: string, geo: string, spentIn?: Set<string>): string {
+  const tail = creoGeo(ad);
+  return tail && /^[A-Z]{2}$/.test(geo) && geo !== tail && !spentIn?.has(geo) ? `${ad.trim().slice(0, -2)}${geo.toLowerCase()}` : creoName(ad);
+}
+
 // Расход и Torro → ячейки. Torro берёт страну, лицо, воронку и площадку той пары
 // «кампания × объявление», что крутилась в периоде, иначе — кампании, иначе — из имени
 // кампании Torro (площадка — та, на которой у баера был расход).
@@ -201,13 +211,14 @@ export function splitCells(spend: SpendRow[], torro: TorroRow[], rest: Map<strin
     const platform = one(seen?.platform, "fb" as Platform) ?? only(ad?.platform) ?? (own?.size === 1 ? [...own][0] : "fb");
     // У TG Ads страна — в имени кампании («Static 4 Spain», «… Channels»), а parseName его не узнаёт.
     const tgGeo = platform === "tg" ? geoOfTitle(r.campaign) : null;
+    const geo = one(seen?.geo, MULTI) ?? name.geo ?? tgGeo ?? creoGeo(r.ad) ?? only(ad?.geo) ?? NO_GEO;
     const c = cell(
       r.buyer,
-      one(seen?.geo, MULTI) ?? name.geo ?? tgGeo ?? creoGeo(r.ad) ?? only(ad?.geo) ?? NO_GEO,
+      geo,
       one(seen?.face, "") || named(ad?.face) || name.face || "",
       one(seen?.funnel, "") || named(ad?.funnel) || name.funnel || "",
       platform,
-      creoName(r.ad),
+      platform === "fb" ? torroCreo(r.ad, geo, ad?.geo) : creoName(r.ad),
     );
     const s = c.sums;
     s.subs += r.subs; s.dia += r.dia; s.deps += r.deps; s.rev += r.rev;

@@ -1,7 +1,7 @@
 // Самопроверка отчёта по трафику. Запуск: npx tsx lib/traffic-report/build.test.ts
 import assert from "node:assert/strict";
 import { orderCols } from "@/components/ColumnPicker";
-import { buildReport, cellsOf, countRejects, REST, splitCells, sumRejects, creoGeo, filterCells, geoOf, groupCreos, lifeMap, metricsOf, romiBand, sortCreos, stageOf, sumAllTime, textKey, totalOf, treeOf, type SpendRow } from "./build";
+import { buildReport, cellsOf, countRejects, REST, splitCells, sumRejects, creoGeo, torroCreo, filterCells, geoOf, groupCreos, lifeMap, metricsOf, romiBand, sortCreos, stageOf, sumAllTime, textKey, totalOf, treeOf, type SpendRow } from "./build";
 
 const sp = (r: Omit<SpendRow, "face" | "funnel" | "platform"> & Partial<SpendRow>): SpendRow => ({ face: "ROMAN", funnel: "TG", platform: "fb", ...r });
 
@@ -171,3 +171,29 @@ assert.equal(L(orderCols(C, ["X", "B", "A", "C", "D"])), "BACD");      // про
 }
 
 console.log("traffic-report: этапы и ROMI за всё время, реджекты, порядок столбцов, цвет ROMI, страна депов, склейка, сортировка и фильтры верно");
+
+// Деп Torro со старого имени в кампании другой страны — к крео страны залива, где его расход (09.12.2026).
+{
+  const sp = (ad: string, geo: string, campaign: string): SpendRow => ({ buyer: "A", campaign, ad, geo, face: "ROMAN", funnel: "TG", platform: "fb", spend: 100, impr: 1000, clicks: 10 });
+  const dep = (ad: string, campaign: string) => ({ buyer: "A", campaign, ad, subs: 5, dia: 2, deps: 1, rev: 200 });
+  const x = "vid-balance-t30-v9-b3-es";
+  const cs = cellsOf([sp(`${x}-ar`, "AR", "1818_FB_102_08.10 _TG_EXP_AR_MTG_ROMAN_2"), sp(`${x}-es`, "ES", "07.10 (1818_FB_102) ES 1")],
+    [dep(`${x}-es`, "08.10 1818_FB_102 LTM_AR 1"), dep(`${x}-es`, "07.10 (1818_FB_102) ES 1")]);
+  const at = (geo: string) => cs.filter((c) => c.geo === geo).map((c) => `${c.creo}:${c.sums.spend}:${c.sums.deps}`);
+  assert.deepEqual(at("AR"), [`${x}-ar:100:1`]);                          // расход и деп — одной строкой
+  assert.deepEqual(at("ES"), [`${x}-es:100:1`]);                          // Испания — как была
+  // Свой расход «-es-es» в Мексике — имя не трогаем, иначе расход и деп разошлись бы.
+  const mx = cellsOf([sp(`${x}-es`, "MX", "1818_FB_102_08.10 _TG_EXP_MEX_MTG_ROMAN_1")], [dep(`${x}-es`, "08.10 1818_FB_102 LTM_MX 1")]);
+  assert.deepEqual(mx.map((c) => `${c.geo}:${c.creo}:${c.sums.deps}`), [`MX:${x}-es:1`]);
+  assert.equal(torroCreo(`${x}-es`, "PE"), `${x}-pe`);
+  assert.equal(torroCreo(`${x}-es`, "MULTI"), `${x}-es`);
+  assert.equal(torroCreo(`${x}-ar`, "MX"), `${x}-mx`);                    // Андрей 02.12: «-es-ar» в Мексике
+  // Андрей 02.12: кампания «…_AR_MTG_ROMAN_3» с таргетом на Мексику. В периоде у неё расхода нет (кабинет в бане), её прошлый
+  // расход — подсказка (нули); деп со старого имени «-es-ar» — в Мексику, а не в Аргентину по имени кампании.
+  const camp = "02.12_2066671307347963_TG_EXP_AR_MTG_ROMAN_3", a = "vid-anim-t150-v1-b3-es";
+  const late = cellsOf([sp(`${a}-ar`, "AR", "26.11_28984634637840875_TG_EXP_AR_MTG_ROMAN_1"), { ...sp(`${a}-mx`, "MX", camp), spend: 0, impr: 0, clicks: 0 }],
+    [dep(`${a}-ar`, camp)]);
+  assert.deepEqual(late.map((c) => `${c.geo}:${c.creo}:${c.sums.spend}:${c.sums.deps}`).sort(), [`AR:${a}-ar:100:0`, `MX:${a}-mx:0:1`]);
+  assert.equal(torroCreo(`${x}-ar`, "MX", new Set(["MX"])), `${x}-ar`);  // свой расход «-es-ar» в Мексике — как есть
+  assert.equal(torroCreo("vid-a-t1-v1-b1-es-multi", "MX"), "vid-a-t1-v1-b1-es-multi");
+}
