@@ -12,7 +12,8 @@ export const DEP_TABS: [tab: string, region: TgRegion, clean: boolean][] = [
 ];
 export const DEP_RANGES = DEP_TABS.map(([tab]) => `'${tab}'!A1:Z5000`);
 
-export interface SheetDep { tg: string; region: TgRegion; clean: boolean; day: string; start: string | null; talk: string | null; usd: number; cpa: number; name: string }
+// bot — колонка «Пришел впервые с ТГ адс бота» (у чистых листов): отметка баера, супер чистый ли деп; null — пусто или колонки нет.
+export interface SheetDep { tg: string; region: TgRegion; clean: boolean; day: string; start: string | null; talk: string | null; usd: number; cpa: number; name: string; bot?: boolean | null }
 
 // Даты листа — серийный номер Sheets (UNFORMATTED_VALUE), бывает и текстом «27.10.2026». Время дня отбрасываем.
 const SERIAL0 = Date.UTC(1899, 11, 30);
@@ -22,6 +23,10 @@ export function dayOf(v: unknown): string | null {
   return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : null;
 }
 // Текстом бывает «1,112.62» и «1 112,62»: разделитель, за которым ровно три цифры, — тысячи, а не дробь.
+const yes = (v: unknown) => {
+  const t = String(v ?? "").trim().toLowerCase();
+  return v === true || ["true", "да", "1", "✓", "✔"].includes(t) ? true : v === false || ["false", "нет", "0"].includes(t) ? false : null;
+};
 const num = (v: unknown) => (typeof v === "number" ? v : parseFloat(String(v ?? "").replace(/[$\s ]/g, "").replace(/[.,](?=\d{3}(?!\d))/g, "").replace(",", ".")) || 0);
 
 // Колонки — по заголовку первой строки: в таблицы вставляют колонки. Строка без даты депа или CPA не считается — её список в skipped.
@@ -35,11 +40,12 @@ export function parseDeps(values: unknown[][][]): { deps: SheetDep[]; skipped: s
       return j;
     };
     const C = { tg: col("TG ID"), start: col("Дата старта"), dep: col("Дата депа"), usd: col("Сумма USD"), talk: col("Начало общения"), cpa: col("CPA"), name: col("Название кампании") };
+    const bot = head.findIndex((h) => /^пришел впервые с тг адс бота$/i.test(String(h ?? "").trim().replace(/ё/g, "е")));
     rows.forEach((r, k) => {
       const tg = String(r[C.tg] ?? "").trim(), day = dayOf(r[C.dep]), cpa = num(r[C.cpa]);
       if (!tg && !day) return;
       if (!day || !cpa) { skipped.push(`${tab}, строка ${k + 2}`); return; }
-      deps.push({ tg, region, clean, day, start: dayOf(r[C.start]), talk: dayOf(r[C.talk]), usd: num(r[C.usd]), cpa, name: String(r[C.name] ?? "").trim() });
+      deps.push({ tg, region, clean, day, start: dayOf(r[C.start]), talk: dayOf(r[C.talk]), usd: num(r[C.usd]), cpa, name: String(r[C.name] ?? "").trim(), bot: bot < 0 ? null : yes(r[bot]) });
     });
   });
   return { deps, skipped };
@@ -75,6 +81,7 @@ export interface Entity { name: string | null; status: string | null; effective_
 // Сверка TG ID с Torro: есть чат в споте ТГ-бота TG Ads с депом — супер чистый. day — дата депа в Torro, campaign — кампания в Torro.
 export interface TorroHit { super: boolean; day?: string | null; campaign?: string | null; at: string }
 
+// torro — что Torro видит чат TG Ads с депом (дата · кампания), null — не видит; супер может стоять и без него — по таблице.
 export interface Dep { clean: boolean; day: string; start: string | null; talk: string | null; cpa: number; usd: number; super: boolean; torro: string | null }
 // День кампании: дата, спенд, подписки, диалоги.
 export type Day = [day: string, spend: number, subs: number, dialogs: number];
@@ -127,7 +134,8 @@ export function campaignsOf(w: { ads: AdDay[]; pairs: Pair[]; ents: Entity[] }, 
     else if (c.region !== d.region) crossTab.push(`${dm(d.day)} ${c.name}: во вкладке ${d.region === "ES" ? "Испании" : "Латама"}, кампания в кабинете ${c.region === "ES" ? "Испании" : c.region === "EU" ? "Европы" : "Латама"}`);
     const t = torro[d.tg];
     const note = t?.super ? [t.day ? dm(t.day) : "", t.campaign && campKey(t.campaign) !== campKey(c.name) ? t.campaign : ""].filter(Boolean).join(" · ") : null;
-    c.deps.push({ clean: d.clean, day: d.day, start: d.start, talk: d.talk, cpa: d.cpa, usd: d.usd, super: Boolean(t?.super), torro: note });
+    // Супер — по отметке баера в таблице (Павел 09.12: Torro видит не всех); пусто — по Torro.
+    c.deps.push({ clean: d.clean, day: d.day, start: d.start, talk: d.talk, cpa: d.cpa, usd: d.usd, super: d.bot ?? Boolean(t?.super), torro: note });
   }
   // Статус и дневной бюджет: активна, если хоть одно объявление с этим названием крутится.
   for (const e of w.ents) {
@@ -236,14 +244,14 @@ export function creosOf(camps: Camp[]): Map<Camp, Creo> {
 // Дата запуска на строке кампании: у основной — запуск крео, у дубля — свой первый день спенда.
 export const launchOf = (c: Camp, k: Creo) => (k.list.length > 1 && c !== k.main ? c.first : k.launch);
 
-// Итог наверху: бюджет в день и число крео каждого этапа по гео (крео без спенда не считаются).
+// Итог наверху: бюджет в день и число крео каждого этапа по гео — только крео, которые крутятся сейчас (Павел 09.12).
 export interface StageRow { geo: string; region: TgRegion | null; by: Record<Exclude<Stage, "nospend">, Creo[]> }
 export function stageRows(camps: Camp[], creos: Map<Camp, Creo>): { rows: StageRow[]; total: StageRow } {
   const empty = () => ({ scale: [], keep: [], test: [], loser: [] }) as StageRow["by"];
   const rows = new Map<string, StageRow>(), total: StageRow = { geo: "", region: null, by: empty() }, seen = new Set<Creo>();
   for (const c of camps) {
     const k = creos.get(c)!;
-    if (seen.has(k) || k.stage === "nospend") continue;
+    if (seen.has(k) || k.stage === "nospend" || !k.list.some((x) => x.status === 3)) continue;
     seen.add(k);
     let r = rows.get(k.geo);
     if (!r) rows.set(k.geo, r = { geo: k.geo, region: k.region, by: empty() });

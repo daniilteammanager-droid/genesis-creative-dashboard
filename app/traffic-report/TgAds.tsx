@@ -44,7 +44,10 @@ const SORTS = [["spend", "По спенду"], ["romiAll", "По ROMI грязн
 type Sort = (typeof SORTS)[number][0];
 const keyOf = (t: Totals, s: Sort) => t[s] ?? -Infinity;
 
-const depLine = (d: Dep) => `${dm(d.day)} · ${d.clean ? "чистый" : "грязный"}${d.super ? ` · в Torro${d.torro ? ` ${d.torro}` : ""}` : ""} · выплата ${usd0(d.cpa)} · депозит ${usd0(d.usd)}${d.start ? ` · старт бота ${dm(d.start)}` : ""}${d.talk ? ` · общение с ${dm(d.talk)}` : ""}`;
+// Откуда супер: отметка в таблице или Torro (чат TG Ads с депом).
+const superNote = (d: Dep) => d.super ? (d.torro === null ? "супер по таблице, в Torro нет" : `в Torro${d.torro ? ` ${d.torro}` : ""}`)
+  : d.torro === null ? "" : `по таблице не супер, в Torro есть${d.torro ? ` ${d.torro}` : ""}`;
+const depLine = (d: Dep) => `${dm(d.day)} · ${d.clean ? "чистый" : "грязный"}${superNote(d) ? ` · ${superNote(d)}` : ""} · выплата ${usd0(d.cpa)} · депозит ${usd0(d.usd)}${d.start ? ` · старт бота ${dm(d.start)}` : ""}${d.talk ? ` · общение с ${dm(d.talk)}` : ""}`;
 const stageExtra = (k: Creo) => k.stage === "nospend" ? "" : k.stage === "test" ? `ещё ${usd0(k.limit - k.t.spend)}`
   : k.stage === "loser" ? `супер ${pctCut(k.t.romiSuper)}` : k.week2 ? "2-я неделя" : `1-я неделя, ещё ${usd0(k.limit - k.t.spend)}`;
 const stageTip = (k: Creo) => [
@@ -140,7 +143,7 @@ function StageBudget({ rows, total, label }: { rows: StageRow[]; total: StageRow
       <table className="w-full min-w-[60rem] text-xs tabular-nums border-separate border-spacing-0">
         <thead>
           <tr className="text-hint text-left">
-            <th className="px-3 py-2 border-b border-line font-medium">Бюджет в день по этапам крео · сейчас</th>
+            <th className="px-3 py-2 border-b border-line font-medium">Бюджет в день по этапам активных крео · сейчас</th>
             {STAGES.map((s) => <th key={s} className="px-3 py-2 border-b border-line font-medium"><span className={`inline-block px-2 py-0.5 rounded-md border ${STAGE[s].cls}`}>{STAGE_HEAD[s]}</span></th>)}
             <th className="px-3 py-2 border-b border-line font-medium">Всего</th>
           </tr>
@@ -262,9 +265,9 @@ export default function TgAds({ buyers }: { buyers: { id: string; label: string 
 
           {period.id === ALL_TIME.id && region === "all" && allDeps.length > 0 && (
             <p className="card px-4 py-3 text-sm">
-              У <b>{sup.length}</b> {plural(sup.length, "человека", "человек", "человек")} из таблицы в Torro есть чат TG Ads с депом — это «Супер чистые»
-              (сверка по TG ID{sup.some((d) => !d.clean) ? `, из них ${sup.filter((d) => !d.clean).length} грязных` : ", все чистые"}).
-              Остальные {allDeps.length - sup.length} {plural(allDeps.length - sup.length, "деп", "депа", "депов")} таблицы Torro записал на старые FB / IG-объявления или не видит.
+              «Супер чистые» — <b>{sup.length}</b> {plural(sup.length, "деп", "депа", "депов")}: по колонке таблицы «Пришел впервые с ТГ адс бота», а где она
+              пустая — у TG ID в Torro есть чат TG Ads с депом{sup.some((d) => !d.clean) ? ` (из них ${sup.filter((d) => !d.clean).length} грязных)` : ""}.
+              Остальные {allDeps.length - sup.length} {plural(allDeps.length - sup.length, "деп", "депа", "депов")} — не супер.
             </p>
           )}
 
@@ -349,7 +352,7 @@ export default function TgAds({ buyers }: { buyers: { id: string; label: string 
                                 <td colSpan={7} className="px-3 py-1 border-b border-line/50" />
                                 <td className={`${td} ${edge}`}>{d.super ? 1 : ""}</td>
                                 <td className={td}>{d.super ? usd0(d.cpa) : ""}</td>
-                                <td colSpan={3} className="px-3 py-1 border-b border-line/50 text-left">{d.super ? `в Torro${d.torro ? ` ${d.torro}` : ""}` : <Dim>в Torro нет</Dim>}</td>
+                                <td colSpan={3} className="px-3 py-1 border-b border-line/50 text-left">{d.super ? superNote(d) : <Dim>{superNote(d) || "в Torro нет"}</Dim>}</td>
                                 <td className={`${td} ${edge}`}>{d.clean ? 1 : ""}</td>
                                 <td className={td}>{d.clean ? usd0(d.cpa) : ""}</td>
                                 <td colSpan={3} className="px-3 py-1 border-b border-line/50" />

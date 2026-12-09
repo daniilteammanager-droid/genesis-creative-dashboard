@@ -14,13 +14,16 @@ const p = parseDeps([
 ]);
 assert.deepEqual(p.skipped, ["Депы ТГ адс Испания (Грязные!), строка 3"]);
 assert.equal(p.deps.length, 3);
-assert.deepEqual(p.deps[0], { tg: "111", region: "ES", clean: true, day: "2026-10-27", start: "2026-10-23", talk: "2026-10-23", usd: 1112.62, cpa: 1000, name: "Static 6 Spain" });
+assert.deepEqual(p.deps[0], { tg: "111", region: "ES", clean: true, day: "2026-10-27", start: "2026-10-23", talk: "2026-10-23", usd: 1112.62, cpa: 1000, name: "Static 6 Spain", bot: null });
 assert.equal(p.deps[1].day, "2026-10-25");
 assert.equal(dayOf(46322.99), "2026-10-27");
 // Суммы текстом: тысячи через запятую, точку или пробел.
 const cpas = ["1,112.62", "1.112,62", "1 112,62", "$2,428", "700", 650.5].map((cpa) => parseDeps([tab(["1", "1", 46318, 46322, 46318, cpa, "", "x"]), tab(), tab(), tab()]).deps[0].cpa);
 assert.deepEqual(cpas, [1112.62, 1112.62, 1112.62, 2428, 700, 650.5]);
 assert.throws(() => parseDeps([[["TG ID"]]]), /нет колонки «Дата старта»/);
+// «Пришел впервые с ТГ адс бота» (Павел 09.12): галочка, текст или пусто.
+const botTab = [[...head, "Пришел впервые с ТГ адс бота"], ...[true, false, "", "TRUE", "нет"].map((b, i) => [1, String(i), 46318, 46322, 46318, 400, "", "x", b])];
+assert.deepEqual(parseDeps([botTab, tab(), tab(), tab()]).deps.map((d) => d.bot), [true, false, null, true, false]);
 
 // Склад и депы → кампании: склейки имён, регион по кабинету, деп из чужой вкладки — в регион кампании.
 const ES = "TG ADS | ИСПАНИЯ", LA = "TG ADS | ЛАТАМ";
@@ -58,6 +61,9 @@ assert.equal(by("Static 2 Peru").status, 2);
 // Snow Spain без спенда → Snow 1 Spain, регион по вкладке депа.
 assert.equal(by("Snow 1 Spain").region, "LATAM");
 assert.deepEqual(crossTab, []);
+// Супер: отметка баера в таблице главнее Torro, пусто — по Torro (Павел 09.12, Snow creo ARGENTINA).
+const mark = (bot: boolean | null | undefined, sup: boolean) => campaignsOf({ ads: [], pairs: [], ents: [] }, [{ ...deps[0], bot }], { "1": { super: sup, at: "" } }).camps[0].deps[0];
+assert.deepEqual([mark(true, false), mark(false, true), mark(null, true), mark(undefined, false)].map((d) => [d.super, d.torro]), [[true, null], [false, ""], [true, ""], [false, null]]);
 // Кампания только из Torro: регион по гео, а не всегда Латам.
 const torroOnly = campaignsOf({ ads: [], ents: [], pairs: ["Static 6 Spain Channels Invest", "Snow Spain", "Static 2 Peru"].map((campaign_name) => ({ period_start: "2026-11-02", campaign_name, subscribers: 1, dialogs: 0 })) }, [], {});
 assert.deepEqual(torroOnly.camps.map((c) => c.region), ["ES", "ES", "LATAM"]);
@@ -98,7 +104,7 @@ assert.equal(k.launch, "2026-11-02"); assert.equal(k.stage, "keep"); assert.equa
 assert.equal(launchOf(by("Static 6 Spain Broad user"), k), "2026-11-04");
 assert.equal(creos.get(by("Static 2 Peru"))!.stage, "loser");   // $260 ≥ $250, супер −100%
 const sr = stageRows(camps, creos);
-assert.deepEqual(sr.rows.map((r) => r.geo), ["ES", "PE"]);
+assert.deepEqual(sr.rows.map((r) => r.geo), ["ES"]);   // Static 2 Peru на модерации — не крутится, в итоге «сейчас» не считается (Павел 09.12)
 assert.equal(sr.total.by.keep[0].budget, 40);
 
 // Недели пн–вс, свежая первой; депы продлевают период.
