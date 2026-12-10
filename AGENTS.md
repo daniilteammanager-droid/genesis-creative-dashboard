@@ -832,7 +832,7 @@ FP, бюджет, bid cap, время старта на каждый кабин�
 Бюджет — на кампании (CBO, по умолчанию) или галочкой ABO на каждом адсете: у кампании поля «Бюджет адсета», пустое — бюджет по умолчанию, в 1‑1‑1 можно поправить у отдельной кампании сета; Meta при ABO получает `is_adset_budget_sharing_enabled: false` (Decision 114).
 Bid cap — `LOWEST_COST_WITH_BID_CAP` на кампании (при CBO) и адсете, сумма на адсете в валюте кабинета; Instagram
 страницы — в объявление.
-Испания (ЕС, 10.12.2026: без подтверждённого рекламодателя Meta не создаёт адсет — «Provide a verified advertiser…», заливы на
+Испания (ЕС, Decision 143, 10.12.2026: без подтверждённого рекламодателя Meta не создаёт адсет — «Provide a verified advertiser…», заливы на
 CAB5555 падали на адсете): в каждый адсет гео ЕС (`EU_GEOS`, пока ESP) уходят `dsa_beneficiary` и `dsa_payor`, а ещё
 `regional_regulated_categories` `["SPAIN_FINSERV", "VOLUNTARY_VERIFICATION"]` и `regional_regulation_identities`
 `{ universal_beneficiary, universal_payer }` с ID подтверждённого рекламодателя — как в эталонном адсете ESP_BROAD_TEST1 кампании
