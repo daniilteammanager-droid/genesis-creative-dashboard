@@ -79,6 +79,12 @@ assert.equal(parseName("CAB5805_23.10_TG_EXP_MEX_MTG_ROMAN_7").face, "ROMAN");
 // Адсет, в том числе с номером от Dolphin
 assert.deepEqual(parseName("ARG_BROAD_TEST1"), { geo: "AR", target: "BROAD" });
 assert.deepEqual(parseName("ESP_BROAD 1778"), { geo: "ES", target: "BROAD" });
+// Старые РК: страна-язык одним словом
+assert.deepEqual(parseName("27.06 - SPAIN-ES - STATIC16 - ENGAGE - 20T2A"), { day: "27.06", geo: "ES" });
+assert.equal(parseName("22.08 - CHL-ES - EDIT-18 - 11016 - 1").geo, "CL");
+assert.equal(parseName("31.07 - ARG-ES - MIX - 68T2A - 2").geo, "AR");
+assert.equal(parseName("1_Genesis_AR-MX_MIX_Video_071126").geo, undefined);
+assert.deepEqual(parseName("10.05 - EDIT-18 - QA-3"), {}); // EDIT-18, QA-3 — не страна
 // Мусор — пусто, без догадок
 assert.deepEqual(parseName("New Traffic Campaign"), {});
 assert.deepEqual(parseName("Новая кампания с целью \"Трафик\""), {});

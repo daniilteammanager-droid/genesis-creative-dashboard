@@ -168,6 +168,9 @@ export function parseName(name: string): ParsedName {
   const out: ParsedName = {};
   // Разделители — подчёркивание, пробел, скобки: «07.10 (1818_FB_102) ES 2».
   for (const raw of name.toUpperCase().split(/[_\s()]+/).filter(Boolean)) {
+    // Старые РК — страна и язык одним словом: «22.08 - CHL-ES - EDIT-18 - 11016 - 1» (Артём, 10.12.2026).
+    // «AR-MX» — две страны, не язык: такое имя страны не даёт.
+    const geo = NAME_GEO[raw] ?? NAME_GEO[/^([A-Z]+)-(?:ES|EN|PT)$/.exec(raw)?.[1] ?? ""];
     if (!out.day) {
       const iso = /^\d{4}-(\d{2})-(\d{2})$/.exec(raw);
       if (iso) { out.day = `${iso[2]}.${iso[1]}`; continue; }
@@ -178,7 +181,7 @@ export function parseName(name: string): ParsedName {
     else if (!out.marker && MARKERS.has(raw)) out.marker = raw;
     else if (!out.land && LANDS.has(raw)) out.land = raw;
     else if (!out.target && TARGETS.has(raw)) out.target = raw;
-    else if (!out.geo && raw in NAME_GEO) out.geo = NAME_GEO[raw];
+    else if (!out.geo && geo) out.geo = geo;
   }
   // Одно узнанное слово — совпадение, а не нейминг: «New Traffic Campaign» дало
   // бы маркер NEW. У нашего имени узнаётся минимум два куска (у адсета гео и таргет).
