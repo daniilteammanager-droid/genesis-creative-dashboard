@@ -113,7 +113,7 @@ const TOOL_AREAS: Record<string, string[]> = {
   get_rejects: ["/antireject"], get_moderation: ["/antireject"],
   get_tasks: ["/tasks"], add_tasks: ["/tasks"], update_tasks: ["/tasks"], delete_tasks: ["/tasks"], create_board: ["/tasks"], update_board: ["/tasks"],
   get_topups: ["/topups"], create_topup: ["/topups"],
-  get_autoupload_options: ["/autoupload", "/uniquify"], preview_autoupload: ["/autoupload"], launch_autoupload: ["/autoupload"],
+  get_autoupload_options: ["/autoupload", "/uniquify"], get_verified_advertisers: ["/autoupload"], preview_autoupload: ["/autoupload"], launch_autoupload: ["/autoupload"],
   get_autoupload_jobs: ["/autoupload"], resume_autoupload: ["/autoupload"], cancel_autoupload: ["/autoupload"], save_autoupload_draft: ["/autoupload"],
   get_media_upload_url: ["/autoupload", "/creatives"], import_media_from_url: ["/autoupload", "/creatives"],
   rename_media: ["/autoupload", "/creatives"], delete_media: ["/autoupload", "/creatives"], move_media: ["/autoupload", "/creatives"],

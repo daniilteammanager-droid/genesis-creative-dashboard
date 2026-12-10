@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ACTORS, CTAS, FUNNEL_LANDERS, GEOS, MARKERS, codeForGeo, type Plan, type SharedAdset } from "@/lib/autoupload/plan";
+import { ACTORS, CTAS, EU_DEFAULT, EU_DEFAULT_NAME, EU_GEOS, FUNNEL_LANDERS, GEOS, MARKERS, codeForGeo, type Plan, type SharedAdset } from "@/lib/autoupload/plan";
 import { childKey, draftInput, expandSet, type DraftForm, type SetForm } from "@/lib/autoupload/sets";
 import { landingChoices } from "@/lib/autoupload/landings";
 import type { Landing, LibraryItem } from "@/lib/autoupload/options";
@@ -27,7 +27,7 @@ const DRAFT = "autoupload.draft.v2";
 
 interface Account { id: string; name: string; status: string; timezone?: string | null }
 interface Options { accounts: Account[]; landings: Landing[]; creatives: LibraryItem[] }
-type Details = { pixels: { id: string; name: string }[]; pages: { id: string; name: string }[] } | string;
+type Details = { pixels: { id: string; name: string }[]; pages: { id: string; name: string }[]; advertisers?: { id: string; name: string }[] } | string;
 interface JobView { id: string; status: string; stage: string | null; error: string | null; createdAt: string; summary: Plan["summary"]; names: string[]; done: { campaigns: number; ads: number }; by: string | null }
 type Fields = Partial<Omit<SetForm, "key">>;
 
@@ -41,6 +41,7 @@ type Draft = DraftForm;
 const EMPTY: Draft = {
   accountIds: [], pixelId: "", pageId: "", date: mskDay(), campaignNumber: 1, budget: "20", oneToOne: false, abo: false, paused: false,
   campaigns: [newCampaign()], adsets: [newAdset()], omitted: [], overrides: {}, text: { primaryText: "", headline: "", description: "", cta: "LEARN_MORE" },
+  eu: { ...EU_DEFAULT },
 };
 function loadDraft(): Draft {
   try {
@@ -147,6 +148,15 @@ export default function Autoupload() {
     for (const id of accountIds) { const d = details[id]; if (typeof d === "object") d.pages.forEach((p) => m.set(p.id, p.name)); }
     return [...m];
   }, [accountIds, details]);
+  // Подтверждённые рекламодатели для Испании: по умолчанию и найденные в адсетах выбранных кабинетов (options.ts).
+  const euId = f.eu?.identity;
+  const advertisers = useMemo(() => {
+    const m = new Map<string, string>([[EU_DEFAULT.identity, EU_DEFAULT_NAME]]);
+    for (const id of accountIds) { const d = details[id]; if (typeof d === "object") d.advertisers?.forEach((a) => m.set(a.id, m.get(a.id) || a.name)); }
+    if (euId && !m.has(euId)) m.set(euId, "");
+    return [...m];
+  }, [accountIds, details, euId]);
+  const setEu = (patch: Partial<NonNullable<Draft["eu"]>>) => set({ eu: { ...f.eu, ...patch } });
 
   const landings = useMemo(() => opt?.landings ?? [], [opt]);
   const omitted = useMemo(() => new Set(f.omitted), [f.omitted]);
@@ -272,6 +282,22 @@ export default function Autoupload() {
             <label className="flex items-center gap-2"><input type="checkbox" checked={f.paused} onChange={(e) => set({ paused: e.target.checked })} className="accent-violet-500" />на паузе</label>
           </div>
         </div>
+        {rows.some((r) => EU_GEOS[r.geo]) && (
+          <div className="mt-3 pt-3 border-t border-line">
+            <p className="text-sm text-zinc-300 mb-2">Испания (ЕС) — в каждый адсет ESP</p>
+            <div className="grid sm:grid-cols-3 gap-2">
+              <label className="text-[11px] text-hint space-y-1"><span>Рекламодатель для ЕС</span>
+                <input value={f.eu?.beneficiary ?? ""} placeholder={EU_DEFAULT.beneficiary} onChange={(e) => setEu({ beneficiary: e.target.value })} className="field w-full" /></label>
+              <label className="text-[11px] text-hint space-y-1"><span>Плательщик для ЕС</span>
+                <input value={f.eu?.payor ?? ""} placeholder={EU_DEFAULT.payor} onChange={(e) => setEu({ payor: e.target.value })} className="field w-full" /></label>
+              <label className="text-[11px] text-hint space-y-1"><span>Подтверждённый рекламодатель</span>
+                <select value={f.eu?.identity || EU_DEFAULT.identity} onChange={(e) => setEu({ identity: e.target.value })} className="field w-full">
+                  {advertisers.map(([id, name]) => <option key={id} value={id}>{name || "без имени"} · {id}</option>)}
+                </select></label>
+            </div>
+            <p className="text-[11px] text-hint mt-2">С 10.12.2026 Meta не создаёт адсеты на Испанию без подтверждённого рекламодателя — он уходит в адсет с категорией SPAIN_FINSERV. В списке — {EU_DEFAULT_NAME} и рекламодатели из адсетов выбранных кабинетов: весь список, доступный кабинету, Meta наружу не отдаёт. Пустое поле — значение по умолчанию.</p>
+          </div>
+        )}
         <p className="text-[11px] text-hint mt-2">Каждая кампания создаётся в каждом выбранном кабинете. 1‑1‑1 — вместо кампаний сеты: по кампании на каждый креатив с одним адсетом, лишние убираются в сете. ABO — бюджет на каждый адсет вместо бюджета кампании: у кампании появятся поля «Бюджет адсета», пустое — бюджет по умолчанию на этот адсет. Без «на паузе» всё создаётся ACTIVE и сразу крутится.</p>
       </div>
 
@@ -409,6 +435,7 @@ export default function Autoupload() {
                   {c.adsets.map((a, k) => (
                     <p key={k} className="text-zinc-400 font-mono text-[11px] pl-3">↳ {a.name}{a.budgetUsd !== undefined ? ` · $${a.budgetUsd}/день` : ""}: {a.ads.map((d) => d.name).join(", ")}</p>
                   ))}
+                  {c.eu && <p className="text-hint text-[10px] pl-3">ЕС: рекламодатель {c.eu.beneficiary} · плательщик {c.eu.payor} · подтверждённый {advertisers.find(([id]) => id === c.eu!.identity)?.[1] || c.eu.identity} · {c.eu.categories.join(", ")}</p>}
                   <p className="text-hint text-[10px] pl-3 break-all">{c.landingUrl}</p>
                 </div>
               ))}

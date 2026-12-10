@@ -14,9 +14,14 @@ export const MARKERS = ["NEW", "EXP", "MIX"];
 export const ACTORS = ["ROMAN", "RICKY"];
 export const TARGETS = ["BROAD", "INT", "RETARGET"];
 export const CTAS = ["LEARN_MORE", "SIGN_UP", "MESSAGE_PAGE"];
-// Для ЕС Meta требует рекламодателя и плательщика в адсете (DSA) — как у Артёма.
-export const EU_GEOS = new Set(["ESP"]);
-export const DSA_DEFAULT = "Roman B.";
+// Для ЕС Meta требует рекламодателя и плательщика в адсете (DSA), а Испания с 10.12.2026 — ещё подтверждённого рекламодателя
+// (regional_regulation_identities) с категорией SPAIN_FINSERV: без него адсет не создаётся («Provide a verified advertiser…»).
+// Гео ЕС → категории. По умолчанию — как в эталоне 10.12.2026 (адсет ESP_BROAD_TEST1 кампании CAB2217_04.12_TG_EXP_ESP_MTG_ROMAN_4).
+export const EU_GEOS: Record<string, string[]> = { ESP: ["SPAIN_FINSERV", "VOLUNTARY_VERIFICATION"] };
+export const EU_DEFAULT = { beneficiary: "Guide Agadir", payor: "Guide Agadir", identity: "1119054194334634" };
+export const EU_DEFAULT_NAME = "HA HONG LUONG";
+export interface EuInput { beneficiary?: string; payor?: string; identity?: string }
+export interface PlanEu { beneficiary: string; payor: string; identity: string; categories: string[] }
 
 // Подход — любой (motion, cartoon… — Артём 05.12.2026: новые подходы оставались с хвостом -es-es в Латаме).
 const CODE_RE = /^(vid|stat)-([a-z0-9]+)-t\d+-v\d+-b\d+-([a-z]{2})(?:-([a-z]{2})?)?$/i;
@@ -45,6 +50,7 @@ export interface PlanInput {
   oneToOne: boolean;
   abo?: boolean;              // бюджет на адсете, а не на кампании (нет — CBO, как у Артёма)
   paused: boolean;            // создать на паузе вместо ACTIVE (у Артёма всегда ACTIVE)
+  eu?: EuInput;               // рекламодатель, плательщик и подтверждённый рекламодатель для ЕС; пусто — EU_DEFAULT
   campaigns: CampaignRow[];
   adsets: SharedAdset[];
   text: { primaryText?: string; headline?: string; description?: string; cta: string };
@@ -59,7 +65,8 @@ export interface PlanCampaign {
   budgetUsd: number | null;   // null — ABO, бюджеты у адсетов
   bidCapUsd: number | null;
   startLocal: string;         // «ГГГГ-ММ-ДДTЧЧ:ММ» во времени кабинета
-  dsa: string | null;
+  eu?: PlanEu | null;         // гео ЕС; null — не ЕС
+  dsa?: string | null;        // планы до 10.12.2026: рекламодатель и плательщик одной строкой
   adsets: PlanAdset[];
 }
 export interface Plan {
@@ -147,6 +154,17 @@ const positive = (v: unknown, msg: string) => {
   return Math.round(n * 1e6) / 1e6;
 };
 
+// Поля ЕС: пустое — по умолчанию. Meta принимает рекламодателя и плательщика до 512 знаков.
+export function euOf(v: EuInput | undefined, geo: string): PlanEu | null {
+  const categories = EU_GEOS[geo];
+  if (!categories) return null;
+  const beneficiary = clean(v?.beneficiary) || EU_DEFAULT.beneficiary, payor = clean(v?.payor) || EU_DEFAULT.payor;
+  const identity = clean(v?.identity) || EU_DEFAULT.identity;
+  if (beneficiary.length > 512 || payor.length > 512) throw new Error("Рекламодатель и плательщик для ЕС — до 512 знаков");
+  if (!/^\d+$/.test(identity)) throw new Error("Подтверждённый рекламодатель — ID из цифр");
+  return { beneficiary, payor, identity, categories };
+}
+
 export function buildPlan(input: PlanInput, accounts: Map<string, AccountInfo>, torroBuyerId: number | null, mvpUrls?: string[]): Plan {
   const mvp = mvpUrls ? new Set(mvpUrls.map(urlKey)) : null;
   const ids = [...new Set(input.accountIds.map((x) => clean(x).replace(/^act_/, "")).filter((x) => /^\d+$/.test(x)))];
@@ -224,7 +242,7 @@ export function buildPlan(input: PlanInput, accounts: Map<string, AccountInfo>, 
         name: tpl ? fillName(tpl, tokens, where) : `${cab}_${date}_${funnel}_${marker}_${geo}_${lander}_${actor}_${n}`,
         landingUrl: adUrl(row.landingUrl, mvp, torroBuyerId, pixelId), budgetUsd: budget, bidCapUsd: bidCap,
         startLocal: `${clean(input.date)}T${time}`,
-        dsa: EU_GEOS.has(geo) ? DSA_DEFAULT : null, adsets,
+        eu: euOf(input.eu, geo), adsets,
       });
     }
   });

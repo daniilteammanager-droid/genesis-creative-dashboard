@@ -252,6 +252,16 @@ export function campaignBudget(budgetUsd: number | null, bidStrategy: string, ra
     : { is_adset_budget_sharing_enabled: false };
 }
 
+// ЕС (DSA): рекламодатель и плательщик; Испания — ещё подтверждённый рекламодатель с категорией (10.12.2026), ключи — как в
+// эталонном адсете. План до 10.12.2026 — dsa строкой, без подтверждённого.
+export function euFields(c: Pick<PlanCampaign, "eu" | "dsa">) {
+  if (c.eu) return {
+    dsa_beneficiary: c.eu.beneficiary, dsa_payor: c.eu.payor, regional_regulated_categories: c.eu.categories,
+    regional_regulation_identities: { universal_beneficiary: c.eu.identity, universal_payer: c.eu.identity },
+  };
+  return c.dsa ? { dsa_beneficiary: c.dsa, dsa_payor: c.dsa } : {};
+}
+
 // Уже созданный объект с этим именем у родителя — после оборванного запроса. Только наш: создан не раньше первой попытки (минута
 // запаса на часы) и ещё не записан за соседом — иначе подобрали бы тёзку из прошлого залива или второе такое же объявление.
 async function adopt(token: string, edge: string, name: string, tried: Tried, siblings: ({ id?: string } | null)[]): Promise<string | undefined> {
@@ -394,7 +404,7 @@ async function fillAccount(token: string, plan: Plan, state: JobState, accountId
             start_time: zonedToUtc(c.startLocal, acc.timezone),
             ...(bidAmount !== null ? { bid_amount: String(bidAmount) } : {}),
             ...(a.budgetUsd !== undefined ? { daily_budget: String(minor(a.budgetUsd, rate, acc.currency)) } : {}),
-            ...(c.dsa ? { dsa_beneficiary: c.dsa, dsa_payor: c.dsa } : {}),
+            ...euFields(c),
           };
           as.tried ??= Date.now(); await stage(`Создаю адсет ${a.name}`);
           as.id = (await graph<{ id: string }>(token, `act_${c.accountId}/adsets`, body, "POST")).id;

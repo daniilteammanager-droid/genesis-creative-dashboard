@@ -39,6 +39,9 @@ assert.notEqual(planPrint(buildPlan({ ...input, dailyBudgetUsd: 25 }, accounts, 
 assert.notEqual(planPrint(buildPlan({ ...input, paused: false }, accounts, 9567)), id, "пауза");
 assert.notEqual(planPrint(buildPlan({ ...input, accountIds: ["111"] }, accounts, 9567)), id, "кабинеты");
 assert.notEqual(planPrint(buildPlan({ ...input, campaigns: [{ ...input.campaigns[0], startAtByAccount: { "111": "09:00" } }] }, accounts, 9567)), id, "время старта");
+const esp = { ...input, campaigns: [{ ...input.campaigns[0], geo: "ESP" }] };
+assert.notEqual(planPrint(buildPlan({ ...esp, eu: { identity: "555" } }, accounts, 9567)), planPrint(buildPlan(esp, accounts, 9567)), "подтверждённый рекламодатель Испании");
+assert.equal(planView(buildPlan(esp, accounts, 9567)).campaigns[0].eu?.verified_advertiser_id, "1119054194334634");
 
 // Повтор того же залива за 30 минут — отказ; через 30 минут, отменённый или другой — можно.
 const now = Date.parse("2026-11-27T12:00:00Z");

@@ -1,10 +1,10 @@
 // Самопроверка загрузки видео кусками. Сеть подменена: Meta (resumable upload) и R2 (Range)
 // отвечают как в жизни. Запуск: npx tsx lib/autoupload/launch.test.ts
 import assert from "node:assert/strict";
-import { advance, campaignBudget, ensureMedia, pickVideo, type Job, type JobState } from "./launch";
+import { advance, campaignBudget, ensureMedia, euFields, pickVideo, type Job, type JobState } from "./launch";
 import { cancelJob, nextJob, runNext, type OpenJob } from "./jobs";
 import { encryptSecret } from "@/lib/connections/crypto";
-import type { Plan, PlanCampaign } from "./plan";
+import { euOf, type Plan, type PlanCampaign } from "./plan";
 
 // CBO — сумма и стратегия на кампании; ABO — без них, и Meta (с v24) требует ответа про общий бюджет адсетов.
 assert.deepEqual(campaignBudget(20, "LOWEST_COST_WITHOUT_CAP", 1, "USD"), { daily_budget: "2000", bid_strategy: "LOWEST_COST_WITHOUT_CAP" });
@@ -81,7 +81,7 @@ assert.deepEqual(pickVideo("videoM2FXtoro.mp4", titles), { id: "old", exact: tru
 const KEY = "b1/vid-storytell-t76-v110-b1-es-es.mp4";
 const camp = (accountId: string, geo: string, iso: string): PlanCampaign => ({
   accountId, cab: `CAB${accountId}`, name: `${accountId}_${geo}`, geo, actor: "ROMAN", set: null, pixelId: "px", pageId: "pg", landingUrl: "https://l",
-  budgetUsd: 20, bidCapUsd: null, startLocal: "2026-12-04T10:00", dsa: null,
+  budgetUsd: 20, bidCapUsd: null, startLocal: "2026-12-04T10:00", eu: euOf({ beneficiary: "Guide Agadir" }, geo),
   adsets: [{ name: `${geo}_BROAD`, country: iso, target: "BROAD", ads: [{ name: `vid-storytell-t76-v110-b1-es-${iso.toLowerCase()}`, key: KEY, kind: "video" }] }],
 });
 const plan: Plan = {
@@ -89,7 +89,7 @@ const plan: Plan = {
   summary: { campaigns: 4, adsets: 4, ads: 4, accounts: 2, sets: 0, bidCaps: 0 },
 };
 Object.assign(process.env, { NEXT_PUBLIC_SUPABASE_URL: "https://db.example", SUPABASE_SERVICE_ROLE_KEY: "k", CONNECTIONS_SECRET: "0123456789abcdef" });
-const made: string[] = [], stages: string[] = [];
+const made: string[] = [], stages: string[] = [], adsetBodies = new Map<string, URLSearchParams>();
 let limited = true, uploads = 0, n = 0;
 // Таблица заданий с одной строкой: запись проходит, только если статус тот, что в условии.
 let row: Record<string, unknown> = { id: "j1", user_id: "u1", status: "creating", lease_until: null }, dbDown = false;
@@ -117,6 +117,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     if (path.endsWith("/advideos")) { uploads++; return Response.json({ error: { message: "загрузка не нужна" } }, { status: 400 }); }
     if (limited && path === "act_1111/ads" && made.some((x) => x.startsWith("act_1111/ads"))) return Response.json({ error: { message: "too many calls", code: 80004 } }, { status: 400 });
     if (!path.endsWith("/adcreatives")) made.push(`${path} ${b.get("name")}`);
+    if (path.endsWith("/adsets")) adsetBodies.set(String(b.get("name")), b);
     return Response.json({ id: `id${++n}` });
   }
   if (path.endsWith("/advideos")) return Response.json({ data: [{ id: "vid9", title: "VID-storytell-t76-v110-b1-es-es.MP4", status: { video_status: "ready" } }] });
@@ -150,6 +151,15 @@ assert.equal(await advance(job, Date.now() + 60_000), true);
 assert.equal(uploads, 0);
 assert.equal(made.length, 12);                                                                  // 4 кампании, 4 адсета, 4 объявления
 assert.equal(new Set(made).size, 12);
+// Испания — DSA и подтверждённый рекламодатель с категорией, как в эталонном адсете (10.12.2026); Перу — без них.
+const esp = adsetBodies.get("ESP_BROAD")!, per = adsetBodies.get("PER_BROAD")!;
+assert.deepEqual([esp.get("dsa_beneficiary"), esp.get("dsa_payor")], ["Guide Agadir", "Guide Agadir"]);
+assert.equal(esp.get("regional_regulated_categories"), '["SPAIN_FINSERV","VOLUNTARY_VERIFICATION"]');
+assert.equal(esp.get("regional_regulation_identities"), '{"universal_beneficiary":"1119054194334634","universal_payer":"1119054194334634"}');
+assert.equal(per.get("dsa_beneficiary") ?? per.get("regional_regulation_identities"), null);
+// План до 10.12.2026 — DSA строкой, как раньше.
+assert.deepEqual(euFields({ dsa: "Roman B." }), { dsa_beneficiary: "Roman B.", dsa_payor: "Roman B." });
+assert.deepEqual(euFields({ eu: null, dsa: null }), {});
 
 // Дальше — залив из одной кампании целиком, через очередь: сбои Meta и базы, отмена.
 const one = { ...plan, campaigns: [camp("3333", "ESP", "ES")] };

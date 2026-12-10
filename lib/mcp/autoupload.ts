@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { warehouse } from "@/lib/warehouse/read";
 import { selfOf, type Profile } from "@/lib/auth/types";
-import { accountDetails, myAccounts, myCreatives, myLandings } from "@/lib/autoupload/options";
+import { accountDetails, myAccounts, myCreatives, myLandings, verifiedAdvertisers } from "@/lib/autoupload/options";
 import { cancelJob, createJob, listJobs, planFor, resumeJob } from "@/lib/autoupload/jobs";
-import { ACTORS, CTAS, FUNNEL_LANDERS, GEOS, MARKERS, TARGETS, cabCode, type Plan } from "@/lib/autoupload/plan";
+import { ACTORS, CTAS, EU_DEFAULT, EU_DEFAULT_NAME, FUNNEL_LANDERS, GEOS, MARKERS, TARGETS, cabCode, type Plan } from "@/lib/autoupload/plan";
 import { draftInput, expandSet, type DraftForm } from "@/lib/autoupload/sets";
 import { issueUpload } from "@/lib/creatives/upload";
 import { mskDay, mskTime } from "@/lib/day";
@@ -26,7 +26,7 @@ export const REPEAT_MS = 30 * 60_000;
 
 // Отпечаток плана: что именно создастся. Сборка детерминирована, поэтому тот же вход даёт тот же отпечаток.
 export function planPrint(p: Plan): string {
-  const shape = [p.paused, p.text, p.campaigns.map((c) => [c.accountId, c.name, c.budgetUsd, c.bidCapUsd, c.startLocal, c.pixelId, c.pageId, c.landingUrl,
+  const shape = [p.paused, p.text, p.campaigns.map((c) => [c.accountId, c.name, c.budgetUsd, c.bidCapUsd, c.startLocal, c.pixelId, c.pageId, c.landingUrl, c.eu ?? null,
     c.adsets.map((a) => [a.name, a.country, a.target, a.budgetUsd ?? null, a.customAudienceId ?? null, a.ads.map((x) => [x.name, x.key])])])];
   return createHash("sha256").update(JSON.stringify(shape)).digest("hex").slice(0, 12);
 }
@@ -55,6 +55,7 @@ export function planView(p: Plan, max = 20) {
     campaigns: p.campaigns.slice(0, max).map((c) => ({
       cabinet: `${c.cab} (${c.accountId})`, name: c.name, geo: c.geo, budget_usd: c.budgetUsd ?? "ABO — у адсетов", bid_cap_usd: c.bidCapUsd ?? undefined,
       start: `${c.startLocal.replace("T", " ")} (время кабинета)`, link: c.landingUrl,
+      eu: c.eu ? { dsa_beneficiary: c.eu.beneficiary, dsa_payor: c.eu.payor, verified_advertiser_id: c.eu.identity, categories: c.eu.categories } : undefined,
       adsets: c.adsets.map((a) => ({ name: a.name, country: a.country, budget_usd: a.budgetUsd ?? undefined, ads: a.ads.map((x) => x.name) })),
     })),
     more_campaigns: Math.max(0, p.campaigns.length - max) || undefined,
@@ -93,6 +94,8 @@ async function formFor(me: Profile, a: Record<string, unknown>): Promise<DraftFo
   if (date) f.date = date;
   if (typeof a.paused === "boolean") f.paused = a.paused;
   if (Number.isInteger(a.campaign_number)) f.campaignNumber = a.campaign_number as number;
+  const eu = Object.entries({ beneficiary: str(a.dsa_beneficiary), payor: str(a.dsa_payor), identity: str(a.verified_advertiser_id) }).filter(([, v]) => v);
+  if (eu.length) f.eu = { ...f.eu, ...Object.fromEntries(eu) };
   return f;
 }
 
@@ -121,9 +124,12 @@ const PLAN_PROPS = {
   date: { type: "string", description: "Дата в именах кампаний, YYYY-MM-DD. Пусто — как в сборке." },
   paused: { type: "boolean", description: "true — создать на паузе, false — сразу активными. Пусто — как в сборке. Спроси человека." },
   campaign_number: { type: "integer", description: "С какого N нумеровать кампании. Пусто — как в сборке." },
+  dsa_beneficiary: { type: "string", description: `Испания (ЕС): рекламодатель в адсетах ESP. Пусто — как в сборке, иначе «${EU_DEFAULT.beneficiary}».` },
+  dsa_payor: { type: "string", description: `Испания (ЕС): плательщик в адсетах ESP. Пусто — как в сборке, иначе «${EU_DEFAULT.payor}».` },
+  verified_advertiser_id: { type: "string", description: `Испания: подтверждённый рекламодатель (ID) — без него Meta с 10.12.2026 не создаёт адсеты ESP; уходит с категорией SPAIN_FINSERV. Какие есть у кабинета — get_verified_advertisers. Пусто — как в сборке, иначе ${EU_DEFAULT.identity} (${EU_DEFAULT_NAME}).` },
   form: {
     type: "object",
-    description: "Сборка целиком, если нет сохранённой, — та же форма, что на странице «Автозалив»: accountIds[] (id кабинетов), pixelId (общий для всех кабинетов), pageId (FP по умолчанию), date (YYYY-MM-DD), campaignNumber (с какого N), budget (бюджет по умолчанию, $), oneToOne (1-1-1: из каждой строки кампаний — сет, кампания на каждый «адсет × креатив»), abo (бюджет на адсетах, не на кампании), paused, text {primaryText, headline, description, cta: LEARN_MORE | SIGN_UP | MESSAGE_PAGE}, adsets[] {id, target: BROAD | INT | RETARGET, customAudienceId (для RETARGET), label, creatives[] {key, code, kind: video | image} — из get_autoupload_options → creatives}, campaigns[] {key, geo (ESP, ARG, MEX, COL, CHL, PER, PRY, URY, ECU, PAN), actor (ROMAN | RICKY), funnel (TG | WA), marker (NEW | EXP | MIX), lander (TG: TGR, MTG, VSL1, VSL2, KAL1, KAL2; WA: ART1, ART2, ART3), landingUrl (ссылка MVP из landings — к ней дописывается трекинг: b, pixel, макросы; своя ссылка — в объявление ровно как есть, без изменений; пусто — свежая MVP своей серии), pageId (своя FP), budgetUsd (свой бюджет), bidCapEnabled + bidCapUsd, startAtByAccount {id кабинета: \"ЧЧ:ММ\"}, campaignName (шаблон имени, токены {{CAB}} {{DATE}} {{GEO}} {{FACE}} {{FUNNEL}} {{MARKER}} {{LANDER}} {{N}}), adsetNames[] (шаблоны имён адсетов по порядку набора), adsetBudgets[] (ABO: бюджет каждого адсета)}, omitted[] (1-1-1: omit_key кампаний сета, которые убрать — их даёт preview_autoupload → set_campaigns).",
+    description: "Сборка целиком, если нет сохранённой, — та же форма, что на странице «Автозалив»: accountIds[] (id кабинетов), pixelId (общий для всех кабинетов), pageId (FP по умолчанию), date (YYYY-MM-DD), campaignNumber (с какого N), budget (бюджет по умолчанию, $), oneToOne (1-1-1: из каждой строки кампаний — сет, кампания на каждый «адсет × креатив»), abo (бюджет на адсетах, не на кампании), paused, text {primaryText, headline, description, cta: LEARN_MORE | SIGN_UP | MESSAGE_PAGE}, adsets[] {id, target: BROAD | INT | RETARGET, customAudienceId (для RETARGET), label, creatives[] {key, code, kind: video | image} — из get_autoupload_options → creatives}, campaigns[] {key, geo (ESP, ARG, MEX, COL, CHL, PER, PRY, URY, ECU, PAN), actor (ROMAN | RICKY), funnel (TG | WA), marker (NEW | EXP | MIX), lander (TG: TGR, MTG, VSL1, VSL2, KAL1, KAL2; WA: ART1, ART2, ART3), landingUrl (ссылка MVP из landings — к ней дописывается трекинг: b, pixel, макросы; своя ссылка — в объявление ровно как есть, без изменений; пусто — свежая MVP своей серии), pageId (своя FP), budgetUsd (свой бюджет), bidCapEnabled + bidCapUsd, startAtByAccount {id кабинета: \"ЧЧ:ММ\"}, campaignName (шаблон имени, токены {{CAB}} {{DATE}} {{GEO}} {{FACE}} {{FUNNEL}} {{MARKER}} {{LANDER}} {{N}}), adsetNames[] (шаблоны имён адсетов по порядку набора), adsetBudgets[] (ABO: бюджет каждого адсета)}, eu {beneficiary, payor, identity} (Испания: рекламодатель, плательщик и подтверждённый рекламодатель для адсетов ESP; пусто — по умолчанию), omitted[] (1-1-1: omit_key кампаний сета, которые убрать — их даёт preview_autoupload → set_campaigns).",
   },
 };
 
@@ -140,7 +146,7 @@ export const foldersView = (items: { face: string | null; folder: string }[]) =>
 const getOptions: Tool = {
   name: "get_autoupload_options",
   title: "Автозалив: из чего собирать",
-  description: "Что есть для автозалива, как на странице «Автозалив»: свои живые кабинеты (refresh — перепроверить вживую, как «Обновить кабинеты»), сохранённые сборки, ссылки MVP (лендинги Torro), креативы своей Медиатеки (поиск по коду, лицу, папке, подходу, версии; folder — где лежит, folders — папки по вкладкам лица), допустимые GEO, лица, воронки, ленды, аудитории и CTA. Заливает своё приложение автозалива, а без него — активная прилка Meta (get_meta_keys). С account_id — ещё пиксели и Facebook-страницы этого кабинета (вживую из Meta).",  inputSchema: {
+  description: "Что есть для автозалива, как на странице «Автозалив»: свои живые кабинеты (refresh — перепроверить вживую, как «Обновить кабинеты»), сохранённые сборки, ссылки MVP (лендинги Torro), креативы своей Медиатеки (поиск по коду, лицу, папке, подходу, версии; folder — где лежит, folders — папки по вкладкам лица), допустимые GEO, лица, воронки, ленды, аудитории и CTA. Заливает своё приложение автозалива, а без него — активная прилка Meta (get_meta_keys). С account_id — ещё пиксели, Facebook-страницы и подтверждённые рекламодатели этого кабинета (вживую из Meta).",  inputSchema: {
     type: "object",
     properties: {
       account_id: { type: "string", description: "Кабинет, для которого нужны пиксели и страницы." },
@@ -174,8 +180,9 @@ const getOptions: Tool = {
       creatives: found.slice(0, limit).map((c) => ({ code: c.code, key: c.key, kind: c.kind, face: c.face, folder: c.folder || "без подхода", approach: c.approach || undefined, version: c.version || undefined, uploaded: c.uploadedAt.slice(0, 10) })),
       folders: foldersView(creatives),
       more_creatives: Math.max(0, found.length - limit) || undefined,
-      pixels: details?.pixels, pages: details?.pages,
+      pixels: details?.pixels, pages: details?.pages, verified_advertisers: details?.advertisers,
       allowed: { geos: GEOS, actors: ACTORS, markers: MARKERS, funnels: FUNNEL_LANDERS, targets: TARGETS, ctas: CTAS },
+      eu_defaults: { dsa_beneficiary: EU_DEFAULT.beneficiary, dsa_payor: EU_DEFAULT.payor, verified_advertiser_id: EU_DEFAULT.identity, verified_advertiser_name: EU_DEFAULT_NAME },
     };
   },
 };
@@ -212,6 +219,27 @@ const launchAutoupload: Tool = {
     if (twin) throw new ToolError(`Этот залив уже запущен в ${at(twin.created_at)} — статус в get_autoupload_jobs. Повторить те же кампании — только на странице «Автозалив».`);
     const id = await createJob(me.id, plan, selfOf(me).id);
     return { job_id: id, summary: plan.summary, paused: plan.paused, note: "Залив в очереди: начнётся в течение минуты, а если идёт другой залив — после него. Ход — get_autoupload_jobs." };
+  },
+};
+
+const getAdvertisers: Tool = {
+  name: "get_verified_advertisers",
+  title: "Автозалив: подтверждённые рекламодатели",
+  description: "Подтверждённые рекламодатели своих кабинетов для Испании — что ставить в verified_advertiser_id у preview_autoupload и launch_autoupload: с 10.12.2026 Meta не создаёт адсеты на Испанию без него. Весь список, доступный кабинету, Meta наружу не отдаёт (он есть только в Ads Manager): здесь — рекламодатели из последних 100 адсетов каждого кабинета (accounts — в каких нашёлся) и рекламодатель по умолчанию. Нужного нет — возьми его ID в Ads Manager и передай как есть. Вживую из Meta.",
+  inputSchema: {
+    type: "object",
+    properties: { account_ids: { type: "array", items: { type: "string" }, description: "Кабинеты, 1–20 (get_autoupload_options → cabinets)." } },
+    required: ["account_ids"],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true, title: "Автозалив: подтверждённые рекламодатели" },
+  async run({ me }, a) {
+    const ids = Array.isArray(a.account_ids) ? [...new Set(a.account_ids.map((x) => String(x).trim().replace(/^act_/, "")).filter(Boolean))] : [];
+    const found = await verifiedAdvertisers(me, ids).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
+    return {
+      default: { verified_advertiser_id: EU_DEFAULT.identity, name: EU_DEFAULT_NAME, dsa_beneficiary: EU_DEFAULT.beneficiary, dsa_payor: EU_DEFAULT.payor },
+      found: found.map((x) => ({ verified_advertiser_id: x.id, name: x.name || undefined, accounts: x.accounts })),
+    };
   },
 };
 
@@ -298,4 +326,4 @@ const uploadUrl: Tool = {
   },
 };
 
-export const AUTOUPLOAD_TOOLS: Tool[] = [getOptions, previewAutoupload, launchAutoupload, getJobs, resumeAutoupload, cancelAutoupload, saveDraft, uploadUrl];
+export const AUTOUPLOAD_TOOLS: Tool[] = [getOptions, getAdvertisers, previewAutoupload, launchAutoupload, getJobs, resumeAutoupload, cancelAutoupload, saveDraft, uploadUrl];

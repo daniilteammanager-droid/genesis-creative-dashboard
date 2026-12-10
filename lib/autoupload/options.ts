@@ -13,6 +13,7 @@ import { facesOf, type Face } from "@/lib/creatives/faces";
 import { folderOf } from "@/lib/creatives/folders";
 import { foldersOf } from "@/lib/creatives/foldersDb";
 import type { Profile } from "@/lib/auth/types";
+import { EU_DEFAULT, EU_DEFAULT_NAME } from "./plan";
 
 // Что можно выбрать в форме автозалива (Decision 081): свои кабинеты, их пиксели и
 // страницы, MVP-лендинги из Torro, свои креативы из библиотеки R2.
@@ -69,16 +70,53 @@ export async function writerToken(userId: string): Promise<string | null> {
   return (await uploadCred(userId))?.token ?? null;
 }
 
+async function graphGet<T>(token: string, path: string, params: Record<string, string>): Promise<T & { error?: { message?: string } }> {
+  const q = new URLSearchParams({ ...params, access_token: token, ...proofFor(token) });
+  const res = await fetch(`https://graph.facebook.com/v26.0/${path}?${q}`, { signal: AbortSignal.timeout(30_000) });
+  return (await res.json().catch(() => ({}))) as T & { error?: { message?: string } };
+}
+
+// Подтверждённые рекламодатели для Испании (10.12.2026). Списка, доступного кабинету, Meta наружу не отдаёт (в Ads Manager он
+// внутренний; запрос на публичный открыт с 09.2025, github.com/facebook/facebook-java-business-sdk/issues/493). Поэтому — те, кто
+// уже стоит в последних 100 адсетах кабинета; рекламодателя по умолчанию (EU_DEFAULT) добавляют форма и коннектор. Имя — у кого
+// Meta его отдаёт, иначе только ID.
+export type Advertiser = { id: string; name: string };
+async function advertisersOf(token: string, accountId: string): Promise<Advertiser[]> {
+  const r = await graphGet<{ data?: { regional_regulation_identities?: Record<string, unknown> }[] }>(token, `act_${accountId}/adsets`,
+    { fields: "regional_regulation_identities", limit: "100" }).catch(() => ({ data: [] }));
+  const ids = new Set<string>();
+  for (const a of r.data ?? []) for (const v of Object.values(a.regional_regulation_identities ?? {})) if (/^\d+$/.test(String(v))) ids.add(String(v));
+  return Promise.all([...ids].map(async (id) => ({
+    id, name: id === EU_DEFAULT.identity ? EU_DEFAULT_NAME : ((await graphGet<{ name?: string }>(token, id, { fields: "name" }).catch(() => null))?.name ?? ""),
+  })));
+}
+
 export async function accountDetails(me: Profile, accountId: string) {
   if (!(await myAccounts(me)).some((a) => a.id === accountId)) throw new Error("Это не твой кабинет");
   const token = await writerToken(me.id);
   if (!token) throw new Error("Нужен ключ Meta с правом ads_management — подключи приложение для автозалива");
-  const q = new URLSearchParams({ fields: "id,name", limit: "100", access_token: token, ...proofFor(token) });
-  const res = await fetch(`https://graph.facebook.com/v26.0/act_${accountId}/adspixels?${q}`, { signal: AbortSignal.timeout(30_000) });
-  const px = (await res.json().catch(() => ({}))) as { data?: { id: string; name: string }[]; error?: { message?: string } };
+  const px = await graphGet<{ data?: { id: string; name: string }[] }>(token, `act_${accountId}/adspixels`, { fields: "id,name", limit: "100" });
   // Кабинет закреплён за тобой по ключам статистики, а заливает приложение автозалива — ему нужен доступ к этому БМ.
   if (px.error) throw new Error(`Meta: ${px.error.message}`);
-  return { pixels: px.data ?? [], pages: await accountPages(token, accountId) };
+  const [pages, advertisers] = await Promise.all([accountPages(token, accountId), advertisersOf(token, accountId)]);
+  return { pixels: px.data ?? [], pages, advertisers };
+}
+
+// Подтверждённые рекламодатели нескольких своих кабинетов: у каждого — в каких кабинетах нашёлся.
+export async function verifiedAdvertisers(me: Profile, accountIds: string[]): Promise<(Advertiser & { accounts: string[] })[]> {
+  if (!accountIds.length || accountIds.length > 20) throw new Error("Кабинеты — от 1 до 20");
+  const mine = new Set((await myAccounts(me)).map((a) => a.id));
+  const foreign = accountIds.filter((id) => !mine.has(id));
+  if (foreign.length) throw new Error(`Не твои или не живые кабинеты: ${foreign.join(", ")}`);
+  const token = await writerToken(me.id);
+  if (!token) throw new Error("Нужен ключ Meta с правом ads_management — подключи приложение для автозалива");
+  const by = new Map<string, Advertiser & { accounts: string[] }>();
+  for (const id of accountIds) for (const a of await advertisersOf(token, id)) {
+    const hit = by.get(a.id) ?? { ...a, accounts: [] };
+    hit.accounts.push(id);
+    by.set(a.id, hit);
+  }
+  return [...by.values()];
 }
 
 // Серия лендинга — по споту Torro, как у Артёма (torro-identities.cjs): Испания и Латам —

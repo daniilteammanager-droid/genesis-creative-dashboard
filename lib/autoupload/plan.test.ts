@@ -80,4 +80,11 @@ assert.ok(linkOf("https://academiabaques.com/sq3mgKyY").startsWith("https://acad
 assert.ok(linkOf("https://l.example/a").startsWith("https://l.example/a?b=5183&pixel=9&"));
 assert.throws(() => linkOf("http://academiabaques.com/l?x=1"), /https/);
 assert.ok(p.campaigns[0].landingUrl.includes("b=9567&pixel=9"), "без списка MVP — трекинг у всех, как было");
+// ЕС (10.12.2026): у ESP — DSA и подтверждённый рекламодатель, пустое — как в эталоне; у Латама — ничего.
+const espOf = (eu?: PlanInput["eu"]) => buildPlan({ ...input, eu, accountIds: ["111"], campaigns: [{ ...row, geo: "ESP" }] }, accounts, 9567).campaigns[0].eu;
+assert.deepEqual(espOf(), { beneficiary: "Guide Agadir", payor: "Guide Agadir", identity: "1119054194334634", categories: ["SPAIN_FINSERV", "VOLUNTARY_VERIFICATION"] });
+assert.deepEqual(espOf({ beneficiary: " Roman B. ", payor: "", identity: "555" }), { beneficiary: "Roman B.", payor: "Guide Agadir", identity: "555", categories: ["SPAIN_FINSERV", "VOLUNTARY_VERIFICATION"] });
+assert.throws(() => espOf({ identity: "HA HONG" }), /из цифр/);
+assert.equal(p.campaigns[0].eu, null);
+assert.equal(buildPlan({ ...input, eu: { identity: "x" } }, accounts, 9567).campaigns[0].eu, null, "не ЕС — поля ЕС не проверяются");
 console.log("autoupload plan: ok");
