@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { parseCommand, topicOf } from "./webhook";
 import { cleanEvents } from "./events";
 import { splitMessage } from "./api";
-import { sendToLinks } from "./links";
+import { inPlace, sendToLinks } from "./links";
 
 const BOT = "GenesisDashBot";
 
@@ -60,3 +60,15 @@ async function broadcast() {
 }
 
 broadcast().then(() => console.log("telegram: команды разбираются, чужие боты и мусор отсекаются, длинное режется по блокам, сбой одного чата не мешает остальным"));
+
+// Кнопки под алертом: привязка группы без темы, отклонения уходят в тему 3266 (как у Артёма 11.12.2026)
+{
+  const link = { thread_id: null, topics: { ad_rejected: 3266, autocheck: 2176 } };
+  assert.equal(inPlace(link, 3266, true), true, "кнопка в теме уведомления — это место привязки");
+  assert.equal(inPlace(link, 3266, false), false, "/stop в теме уведомления не снимает привязку группы");
+  assert.equal(inPlace(link, null, false), true);
+  assert.equal(inPlace(link, 999, true), false, "чужая тема — нет");
+  assert.equal(inPlace({ thread_id: 5, topics: null }, null, true), false);
+  assert.equal(inPlace({ thread_id: 5, topics: null }, 5, false), true);
+}
+console.log("webhook inPlace ok");

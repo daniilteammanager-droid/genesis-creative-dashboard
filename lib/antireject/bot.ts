@@ -47,7 +47,7 @@ export async function context(place: Place, adId: string): Promise<Ctx | string>
   const { data: own } = await db.from("wh_account_owners").select("owner_user_id").eq("account_id", ad.account_id).maybeSingle();
   const ownerId = own?.owner_user_id as string | undefined;
   if (!ownerId) return "Кабинет ни за кем не закреплён — менять объявление некому.";
-  const links = await linksInPlace(place.chatId, place.threadId);
+  const links = await linksInPlace(place.chatId, place.threadId, true);
   if (!links.some((l) => l.user_id === ownerId)) return "Кнопки работают только в чате, привязанном к владельцу кабинета.";
   return { place, adId, accountId: ad.account_id as string, ownerId };
 }

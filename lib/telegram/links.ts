@@ -162,13 +162,19 @@ export async function consumeLinkCode(code: string, place: ChatPlace): Promise<{
   return { name: (profile.name as string) || (profile.email as string) };
 }
 
-export async function linksInPlace(chatId: number, threadId: number | null) {
-  const { data, error } = await db().from("telegram_links").select("id, user_id, tg_user_id")
-    .eq("chat_id", chatId)
-    .filter("thread_id", threadId === null ? "is" : "eq", threadId === null ? null : threadId);
+// byTopic — ещё и привязки этой группы, у которых сюда выбрана тема уведомления (topics): кнопки под алертом
+// жмут в теме, куда алерт пришёл, а не в теме привязки (11.12.2026, у Артёма «Кнопки работают только…» в теме отклонений).
+export async function linksInPlace(chatId: number, threadId: number | null, byTopic = false) {
+  const { data, error } = await db().from("telegram_links").select("id, user_id, tg_user_id, thread_id, topics")
+    .eq("chat_id", chatId);
   if (error) throw new Error(error.message);
-  return (data ?? []) as { id: string; user_id: string; tg_user_id: number | null }[];
+  return ((data ?? []) as PlaceLink[]).filter((l) => inPlace(l, threadId, byTopic));
 }
+
+type PlaceLink = { id: string; user_id: string; tg_user_id: number | null; thread_id: number | null; topics: Record<string, number> | null };
+export const inPlace = (l: Pick<PlaceLink, "thread_id" | "topics">, threadId: number | null, byTopic: boolean) =>
+  (l.thread_id == null ? null : Number(l.thread_id)) === threadId
+  || (byTopic && threadId !== null && Object.values(l.topics ?? {}).some((t) => Number(t) === threadId));
 
 export async function deleteLinksById(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
