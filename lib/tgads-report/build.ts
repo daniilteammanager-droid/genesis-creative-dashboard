@@ -1,7 +1,7 @@
 // Отчёт TG Ads по таблице депов баера (Decision 140): кампании, депы, супер чистые, этап крео, недели.
 // Чистая, без сервера: сборку кампаний зовёт сервер (load.ts), периоды, итоги и этап — страница.
 // Правила — артефакт Павла (b9) «TG Ads Отчёт» v23 и решения Даниила 25.11–02.12.2026. Самопроверка — build.test.ts.
-import { CHANNELS_GEO, NO_GEO, creativeOfTitle, geoOfTitle, nameKey, regionOfCabinet, type TgRegion } from "@/lib/tgads/names";
+import { NO_GEO, creativeOfTitle, geoOfTitle, nameKey, regionOfCabinet, regionOfGeo, type TgRegion } from "@/lib/tgads/names";
 import { geoName } from "@/lib/traffic-report/build";
 
 // ─── Листы депов ────────────────────────────────────────────────────────────
@@ -96,17 +96,17 @@ export function campaignsOf(w: { ads: AdDay[]; pairs: Pair[]; ents: Entity[] }, 
   const camp = (name: string, k = campKey(name)) => {
     let c = camps.get(k);
     if (!c) {
-      // Кабинета ещё не знаем — регион по гео: Испания и её каналы, остальное — Латам. Кампании из одного Torro с ним и остаются.
-      const geo = geoOf(canon(name), null), region = geo === "ES" || geo === CHANNELS_GEO.ES ? "ES" : "LATAM";
+      // Кабинета ещё не знаем — регион по гео (regionOfGeo). Кампании из одного Torro с ним и остаются.
+      const geo = geoOf(canon(name), null), region = regionOfGeo(geo);
       camps.set(k, c = { name: canon(name), geo, region, known: false, spend: 0, first: null, days: new Map(), deps: [], status: 0, budget: 0, ads: 0 });
     }
     return c;
   };
   const day = (c: Acc, d: string) => { let y = c.days.get(d); if (!y) c.days.set(d, y = [d, 0, 0, 0]); return y; };
 
-  // Регион — кабинет TG (ЛАТАМ / ИСПАНИЯ), как вкладки таблицы.
+  // Регион — кабинет TG (ЛАТАМ / ИСПАНИЯ — как вкладки таблицы, ЕВРОПА); не узнали — по гео имени.
   for (const a of w.ads) {
-    const region = regionOfCabinet(a.account_name ?? "") ?? "LATAM", c = camp(a.campaign_name ?? "");
+    const c = camp(a.campaign_name ?? ""), region = regionOfCabinet(a.account_name ?? "") ?? regionOfGeo(c.geo);
     c.region = region; c.known = true; c.geo = geoOf(c.name, region);
     const sp = Number(a.spend) || 0;
     c.spend += sp;
@@ -124,7 +124,7 @@ export function campaignsOf(w: { ads: AdDay[]; pairs: Pair[]; ents: Entity[] }, 
   for (const d of deps) {
     const c = d.name ? camp(d.name) : camp(NO_CAMPAIGN, `${NO_CAMPAIGN}|${d.region}`);
     if (!c.known) { c.region = d.region; c.geo = geoOf(c.name, d.region); c.known = true; }
-    else if (c.region !== d.region) crossTab.push(`${dm(d.day)} ${c.name}: во вкладке ${d.region === "ES" ? "Испании" : "Латама"}, кампания в кабинете ${c.region === "ES" ? "Испании" : "Латама"}`);
+    else if (c.region !== d.region) crossTab.push(`${dm(d.day)} ${c.name}: во вкладке ${d.region === "ES" ? "Испании" : "Латама"}, кампания в кабинете ${c.region === "ES" ? "Испании" : c.region === "EU" ? "Европы" : "Латама"}`);
     const t = torro[d.tg];
     const note = t?.super ? [t.day ? dm(t.day) : "", t.campaign && campKey(t.campaign) !== campKey(c.name) ? t.campaign : ""].filter(Boolean).join(" · ") : null;
     c.deps.push({ clean: d.clean, day: d.day, start: d.start, talk: d.talk, cpa: d.cpa, usd: d.usd, super: Boolean(t?.super), torro: note });
@@ -189,10 +189,11 @@ export function sums(list: Camp[], p: Pick<Period, "from" | "to"> = ALL_TIME): T
 export const isEmpty = (t: Totals) => !t.spend && !t.subs && !t.dialogs && !t.nAll;
 
 // ─── Этап крео ──────────────────────────────────────────────────────────────
-// Крео в гео за всё время, спенд и депы — суммой по дублям (Даниил 01.12). Граница теста: Испания $400, Латам $250.
+// Крео в гео за всё время, спенд и депы — суммой по дублям (Даниил 01.12). Граница теста: Испания $400, Латам $250; Европа — как Испания, своей
+// границы для неё Даниил не называл (21.12.2026).
 // 1-я неделя (граница не откручена): масштаб от +40% супер; оставлять от +80% чистыми или +200% грязными, даже при супер −100%;
 // иначе на тесте. 2-я неделя: масштаб от +40% супер, оставлять от +15% супер, ниже — лузер.
-export const LIMIT: Record<TgRegion, number> = { ES: 400, LATAM: 250 };
+export const LIMIT: Record<TgRegion, number> = { ES: 400, LATAM: 250, EU: 400 };
 export const RULE = { scale: 40, keep2: 15, keepClean1: 80, keepDirty1: 200 } as const;
 export type Stage = "scale" | "keep" | "test" | "loser" | "nospend";
 export const STAGES: Exclude<Stage, "nospend">[] = ["scale", "keep", "test", "loser"];

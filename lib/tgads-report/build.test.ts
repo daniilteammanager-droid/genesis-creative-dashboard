@@ -61,6 +61,10 @@ assert.deepEqual(crossTab, []);
 // Кампания только из Torro: регион по гео, а не всегда Латам.
 const torroOnly = campaignsOf({ ads: [], ents: [], pairs: ["Static 6 Spain Channels Invest", "Snow Spain", "Static 2 Peru"].map((campaign_name) => ({ period_start: "2026-11-02", campaign_name, subscribers: 1, dialogs: 0 })) }, [], {});
 assert.deepEqual(torroOnly.camps.map((c) => c.region), ["ES", "ES", "LATAM"]);
+// Кабинет Европы — свой регион: спенд Швеции и Норвегии не ложится в Латам (21.12.2026).
+const eu = campaignsOf({ ads: [{ date: "2026-12-19", campaign_name: "Static 6 Sweden | User | Broad | EN+SV", account_name: "TG ADS | ЕВРОПА АНГЛ TON-1", spend: 28 }], ents: [],
+  pairs: [{ period_start: "2026-12-19", campaign_name: "Snow 1 Norway | User | Broad | EN+NO", subscribers: 4, dialogs: 0 }] }, [], {});
+assert.deepEqual(eu.camps.map((c) => `${c.geo}|${c.region}`), ["SE|EU", "NO|EU"]);
 const none = campaignsOf({ ads: [], pairs: [], ents: [] }, [{ ...deps[0], name: "" }, { ...deps[1], name: "" }], {});
 assert.deepEqual(none.camps.map((c) => `${c.name}|${c.region}|${c.geo}`), ["Без кампании в таблице|ES|ES", "Без кампании в таблице|LATAM|🌐 Без гео"]);
 assert.deepEqual(none.crossTab, []);

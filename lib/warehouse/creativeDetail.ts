@@ -2,6 +2,7 @@ import { warehouse, selectAll } from "./read";
 import { NO_CABINETS, resolveScope } from "./accounts";
 import type { Profile } from "@/lib/auth/types";
 import { buildDetail, type CreativeDetail, type SpendDay, type TorroDay } from "@/lib/creatives/detail";
+import { fillTgGeo } from "@/lib/tgads/names";
 
 // Модалка крео: все цифры одного крео за период и по неделям, со склада. Видимость —
 // как у Отчётов и Live Manager (resolveScope): баеру — его кабинеты и его Torro,
@@ -25,9 +26,9 @@ export async function loadCreativeDetail(me: Profile, code: string, since: strin
   const firstDay = (first?.[0]?.date as string | undefined) ?? null;
   const spendFrom = since ?? firstDay ?? until;
 
-  type Day = { date: string; ad_id: string; adset_id: string | null; spend: number | string; impressions: number | string; clicks: number | string };
+  type Day = { date: string; ad_id: string; adset_id: string | null; campaign_name: string | null; spend: number | string; impressions: number | string; clicks: number | string };
   const rows = await selectAll<Day>((f, t) => {
-    const q = db.from("wh_ad_days").select("date, ad_id, adset_id, spend, impressions, clicks").eq("ad_name", code)
+    const q = db.from("wh_ad_days").select("date, ad_id, adset_id, campaign_name, spend, impressions, clicks").eq("ad_name", code)
       .gte("date", spendFrom).lte("date", until);
     return (accountIds ? q.in("account_id", accountIds) : q).order("date").order("ad_id").range(f, t);
   });
@@ -54,16 +55,17 @@ export async function loadCreativeDetail(me: Profile, code: string, since: strin
   const from = since ?? [firstDay, pairs[0]?.period_start].filter((d): d is string => Boolean(d)).sort()[0] ?? until;
 
   const adsetIds = [...new Set(rows.map((r) => r.adset_id).filter((a): a is string => Boolean(a)))];
-  const countries = new Set<string>();
+  const geo = new Map<string, string[]>();
   for (let i = 0; i < adsetIds.length; i += 300) {
-    const { data } = await db.from("wh_adsets").select("countries").in("adset_id", adsetIds.slice(i, i + 300));
-    for (const a of data ?? []) for (const c of (a.countries as string[] | null) ?? []) countries.add(c);
+    const { data } = await db.from("wh_adsets").select("adset_id, countries").in("adset_id", adsetIds.slice(i, i + 300));
+    for (const a of data ?? []) geo.set(a.adset_id as string, (a.countries as string[] | null) ?? []);
   }
+  fillTgGeo(geo, rows.map((r) => ({ adset: r.adset_id, title: r.campaign_name })));
 
   const built = buildDetail(code, from, until, spend, torro);
   return {
     ...built,
-    countries: [...countries].sort(),
+    countries: [...new Set([...geo.values()].flat())].sort(),
     firstDay,
     notice: !firstDay && !torro.length ? "На складе этого крео нет: по нему не было расхода в подключённых кабинетах." : undefined,
   };

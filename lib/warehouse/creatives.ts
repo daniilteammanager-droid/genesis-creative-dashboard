@@ -4,6 +4,7 @@ import { parseCreativeCode, geoOf, approachOf, buyerOf } from "@/lib/creatives/c
 import type { Profile } from "@/lib/auth/types";
 import type { Quals } from "./reportTree";
 import { parseName } from "@/lib/creatives/code";
+import { fillTgGeo } from "@/lib/tgads/names";
 import { faceInName } from "./check";
 
 // Раздел «Креативы»: что крутилось за период и что оно принесло.
@@ -245,6 +246,7 @@ export async function loadCreatives(
   for (const { data } of found) {
     for (const a of data ?? []) geoByAdset.set(a.adset_id as string, (a.countries as string[]) ?? []);
   }
+  fillTgGeo(geoByAdset, adDays.map((d) => ({ adset: d.adset_id, title: d.campaign_name })));
 
   const list = [...rows.values()].map((r) => {
     const countries = [...new Set([...(adsetIds.get(r.code) ?? [])].flatMap((id) => geoByAdset.get(id) ?? []))].sort();

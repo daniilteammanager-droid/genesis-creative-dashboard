@@ -4,6 +4,7 @@ import type { ReportConfig } from "@/lib/reports-live/config";
 import { metaTokensOf } from "@/lib/connections/metaKeys";
 import { dolphinAdDays, type DolphinAdDay } from "@/lib/dolphin/api";
 import { tgadsAdDays } from "@/lib/tgads/api";
+import { fillTgGeo, geoOfTitle } from "@/lib/tgads/names";
 import { fbtoolAccounts, fbtoolAdDays, fbtoolBudgets } from "@/lib/fbtool/api";
 import { tgadsKeysOf } from "@/lib/connections/tgadsKeys";
 import type { MetaCampaignRow, MetaAdRow } from "@/lib/reports-live/types";
@@ -341,6 +342,7 @@ async function placeOrphans(
     const { data } = await db.from("wh_adsets").select("adset_id, countries").in("adset_id", adsetIds.slice(i, i + 200));
     for (const a of data ?? []) geo.set(a.adset_id as string, (a.countries as string[] | null) ?? []);
   }
+  fillTgGeo(geo, hist.map((h) => ({ adset: h.adset, title: h.campaign })));
   const countryOf = (adset: string | null) => {
     const c = adset ? geo.get(adset) ?? [] : [];
     return c.length === 1 ? c[0] : c.length > 1 ? "несколько стран" : NO_COUNTRY;
@@ -358,7 +360,7 @@ async function placeOrphans(
         .order("period_start").order("campaign_name").order("ad_name").range(from, to));
     for (const r of rows) pairs.push({ name: r.ad_name.trim(), campaign: r.campaign_name });
   }
-  const nameGeo = onePerName(pairs.flatMap((p) => { const g = parseName(p.campaign).geo; return g ? [{ name: p.name, value: g }] : []; }), "несколько стран");
+  const nameGeo = onePerName(pairs.flatMap((p) => { const g = platform === "tg" ? geoOfTitle(p.campaign) : parseName(p.campaign).geo; return g ? [{ name: p.name, value: g }] : []; }), "несколько стран");
   const nameFace = onePerName(pairs.map((p) => ({ name: p.name, value: faceOf(p.campaign) })), MANY_FACES);
 
   for (const n of names) {
@@ -892,6 +894,7 @@ export async function loadCheck(
         return true;
       });
 
+      fillTgGeo(geoByAdset, days.map((d) => ({ adset: d.adset_id, title: d.campaign_name })));
       // У TG Ads доход клеится по кампании (= объявление со страной), см. живой чек.
       const nameOf = (d: (typeof days)[number]) => ((d.source === "tgads" ? d.campaign_name : d.ad_name) ?? "").trim();
       const country = countryByName(days.map((d) => ({ name: nameOf(d), adsetId: d.adset_id ?? "" })));

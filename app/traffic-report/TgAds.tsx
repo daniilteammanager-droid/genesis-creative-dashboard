@@ -38,7 +38,7 @@ const STAGE: Record<Stage, { label: string; few: string; cls: string }> = {
   nospend: { label: "Без спенда", few: "без спенда", cls: "border-zinc-600 text-zinc-400" },
 };
 const STAGE_HEAD: Record<Exclude<Stage, "nospend">, string> = { scale: "Можем масштаб", keep: "Можем оставлять", test: "На тесте", loser: "Лузеры" };
-const REGIONS = [["all", "Всё вместе", ""], ["ES", "Испания", " · Испания"], ["LATAM", "Латам", " · Латам"]] as const;
+const REGIONS = [["all", "Всё вместе", ""], ["ES", "Испания", " · Испания"], ["LATAM", "Латам", " · Латам"], ["EU", "Европа", " · Европа"]] as const;
 type Region = (typeof REGIONS)[number][0];
 const SORTS = [["spend", "По спенду"], ["romiAll", "По ROMI грязному"], ["nAll", "По депам"]] as const;
 type Sort = (typeof SORTS)[number][0];
@@ -270,7 +270,7 @@ export default function TgAds({ buyers }: { buyers: { id: string; label: string 
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="seg" role="group" aria-label="Кабинет">
-              {REGIONS.map(([id, label]) => <button key={id} onClick={() => setRegion(id)} {...seg(region === id)}>{label}</button>)}
+              {REGIONS.filter(([id]) => id !== "EU" || camps.some((c) => c.region === "EU")).map(([id, label]) => <button key={id} onClick={() => setRegion(id)} {...seg(region === id)}>{label}</button>)}
             </div>
             <div className="seg" role="group" aria-label="Период">
               {periods.map((p) => <button key={p.id} onClick={() => setPeriodId(p.id)} {...seg(period.id === p.id)}>{p.label}</button>)}
@@ -385,7 +385,7 @@ export default function TgAds({ buyers }: { buyers: { id: string; label: string 
           <>
             <p><b className="text-white">Супер чистые</b> — депы таблицы, у которых в Torro есть чат в споте ТГ-бота TG Ads с депом: сверка по TG ID ключом Torro баера, раз в 15 минут (новые TG ID — сразу, остальные — раз в час). Выплата — CPA из таблицы.</p>
             <p><b className="text-white">Чистый деп</b> — старт бота из рекламы до начала общения. <b className="text-white">Грязные</b> — все депы. ROMI = (выплаты − спенд) / спенд, доход = CPA, а не сумма депозита.</p>
-            <p><b className="text-white">Этап крео</b> — по крео в гео за всё время, дубли (Broad user, WT, Crypto) суммой. Граница теста: Испания {usd0(LIMIT.ES)}, Латам {usd0(LIMIT.LATAM)}.
+            <p><b className="text-white">Этап крео</b> — по крео в гео за всё время, дубли (Broad user, WT, Crypto) суммой. Граница теста: Испания {usd0(LIMIT.ES)}, Латам {usd0(LIMIT.LATAM)}, Европа {usd0(LIMIT.EU)}.
               1-я неделя: масштаб от +{RULE.scale}% супер; оставлять от +{RULE.keepClean1}% чистыми или +{RULE.keepDirty1}% грязными; иначе на тесте.
               2-я неделя: масштаб от +{RULE.scale}% супер, оставлять от +{RULE.keep2}% супер, ниже — лузер. Этап и запуск — у основной кампании крео (больше всех потратила), у дублей — «дубль → …» и свой запуск.</p>
             <p>Кампания — старт-код (ссылка на бота): Snow Spain учтена в Snow 1 Spain, Static 6 Spain Crypto — в Static 6 Spain, Static 3 Spain Crypt — в Static 3 Spain.

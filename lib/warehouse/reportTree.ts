@@ -3,6 +3,7 @@ import { NO_CABINETS, resolveScope } from "./accounts";
 import type { Profile } from "@/lib/auth/types";
 import { faceInName, pastCampaigns } from "./check";
 import { parseName } from "@/lib/creatives/code";
+import { fillTgGeo } from "@/lib/tgads/names";
 
 // Reports как аналог FB Tool: кампании, внутри адсеты, внутри объявления.
 //
@@ -271,6 +272,7 @@ export async function loadReportTree(
     const { data } = await db.from("wh_adsets").select("adset_id, countries").in("adset_id", adsetIds.slice(i, i + 300));
     for (const a of data ?? []) geoOf.set(a.adset_id as string, (a.countries as string[]) ?? []);
   }
+  fillTgGeo(geoOf, [...adsetNames].map(([adset, title]) => ({ adset, title })));
 
   const nodes: TreeNode[] = [];
   for (const [campaignId, sets] of byCampaign) {
