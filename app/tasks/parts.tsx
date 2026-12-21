@@ -17,24 +17,31 @@ export function StatusDot({ status, onClick }: { status: Status; onClick?: () =>
 }
 
 // Название прямо на месте: Enter — следующая рядом, Tab — подзадача, Esc и клик мимо — готово.
+// Поле переносит строки и растёт в высоту: длинное название видно целиком, а не уезжает за край (Даниил 21.12.2026).
 export function TitleInput({ value, placeholder, onKey, onDone }: {
   value: string; placeholder: string;
   onKey: (key: "Enter" | "Tab" | "Escape", value: string) => void;
   onDone: (value: string) => void;
 }) {
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => { ref.current?.focus({ preventScroll: true }); ref.current?.select(); }, []);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const fit = (el: HTMLTextAreaElement) => { el.style.height = "0"; el.style.height = `${el.scrollHeight}px`; };
+  useEffect(() => { const el = ref.current; if (!el) return; fit(el); el.focus({ preventScroll: true }); el.select(); }, []);
   return (
-    <input
-      ref={ref} defaultValue={value} placeholder={placeholder} aria-label="Название" maxLength={TITLE_MAX}
+    <textarea
+      ref={ref} rows={1} defaultValue={value} placeholder={placeholder} aria-label="Название" maxLength={TITLE_MAX}
       onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
+      onInput={(e) => {
+        const el = e.currentTarget;
+        if (el.value.includes("\n")) el.value = el.value.replace(/\s*\n\s*/g, " "); // вставили несколько строк — название одной строкой
+        fit(el);
+      }}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || !["Enter", "Tab", "Escape"].includes(e.key)) return;
         e.preventDefault(); e.stopPropagation();
         onKey(e.key as "Enter" | "Tab" | "Escape", e.currentTarget.value);
       }}
       onBlur={(e) => onDone(e.currentTarget.value)}
-      className="flex-1 min-w-0 bg-transparent outline-none text-white placeholder:text-hint"
+      className="flex-1 min-w-0 block resize-none overflow-hidden bg-transparent outline-none text-white placeholder:text-hint leading-[inherit] [overflow-wrap:anywhere]"
     />
   );
 }

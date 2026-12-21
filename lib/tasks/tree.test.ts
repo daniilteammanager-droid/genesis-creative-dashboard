@@ -1,11 +1,11 @@
 // Самопроверка задач. Запуск: npx tsx lib/tasks/tree.test.ts
 import assert from "node:assert/strict";
-import { blank, cleanPatch, cleanRow, diff, fromRows, insert, kids, layout, move, placeFree, progress, push, removeBranch, rows, zone, NH, type Row, type Task } from "./tree";
+import { archive, archiveRoots, blank, byStatus, cleanPatch, cleanRow, diff, fromRows, insert, kids, layout, live, move, placeFree, progress, push, removeBranch, rows, unarchive, zone, NH, type Row, type Task } from "./tree";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const t = (n: number, parent: number | null, extra: Partial<Task> = {}): Task => ({
   id: id(n), parent: parent == null ? null : id(parent), title: `t${n}`,
-  status: null, color: null, due: null, x: null, y: null, dx: null, dy: null, assignee: null, ...extra,
+  status: null, color: null, due: null, x: null, y: null, dx: null, dy: null, assignee: null, archived: null, ...extra,
 });
 // Карта 1 → направления 2, 3 → задачи 4, 5 под 2, задача 6 под 3, подзадача 7 под 4.
 const L: Task[] = [
@@ -40,6 +40,22 @@ assert.deepEqual([blank(L, id(9), null, { x: 5, y: 6 }).x, blank(L, id(9), null,
 assert.deepEqual(names(insert(L, blank(L, id(9), id(2)), id(4)), 2), ["t4", "", "t5"]);
 
 assert.equal(removeBranch(L, id(2)).length, 3); // карта, направление 3 и его задача
+
+// Архив: задача уходит с подзадачами, на холсте их нет, вернуть — всю ветку на то же место.
+const A = archive(L, id(4), "2026-12-21");
+assert.deepEqual(A.filter((x) => x.archived).map((x) => x.title), ["t4", "t7"]);
+assert.deepEqual(live(A).map((x) => x.title), ["t1", "t2", "t3", "t5", "t6"]);
+assert.deepEqual(archiveRoots(A).map((x) => x.title), ["t4"]);
+assert.equal(layout(A, { collapsed: new Set(), hideDone: false }).pos[id(7)], undefined);
+assert.deepEqual(unarchive(A, id(4)), L);
+// Подзадача, добавленная в архивную ветку потом (AI), тоже не видна; без архива live — тот же список.
+assert.equal(live([...A, t(8, 4, { status: "todo" })]).some((x) => x.id === id(8)), false);
+assert.equal(live(L), L);
+assert.equal(cleanPatch({ id: id(4), archived: "2026-12-21" }).archived, "2026-12-21");
+assert.throws(() => cleanPatch({ id: id(4), archived: "вчера" }));
+
+// Доска: «В работе», «Надо», «Готово»; внутри статуса — порядок холста.
+assert.deepEqual(byStatus([t(1, 2, { status: "done" }), t(2, 2, { status: "todo" }), t(3, 2, { status: "doing" }), t(4, 2, { status: "todo" })]).map((x) => x.title), ["t3", "t2", "t4", "t1"]);
 assert.equal(progress(L, id(2)), "1/3");
 
 // Раскладка: родитель по центру детей, свободный сдвиг везёт ветку.

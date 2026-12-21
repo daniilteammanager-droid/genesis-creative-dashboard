@@ -18,6 +18,7 @@ export interface Task {
   x: number | null; y: number | null;
   dx: number | null; dy: number | null;
   assignee: string | null; // ответственный на общем холсте
+  archived: string | null; // день (МСК), когда ветку убрали в архив: на холсте, доске и в напоминаниях её нет
 }
 
 // Строка для базы: задача и её место среди соседей.
@@ -97,7 +98,7 @@ export function blank(l: Task[], id: string, parent: string | null, at?: { x: nu
     id, parent: p ? p.id : null, title: "",
     status: d >= 2 ? "todo" : null,
     color: d === 1 ? COLORS[kids(l, p!.id).length % COLORS.length] : null,
-    due: null, x: d === 0 ? at?.x ?? 0 : null, y: d === 0 ? at?.y ?? 0 : null, dx: null, dy: null, assignee: null,
+    due: null, x: d === 0 ? at?.x ?? 0 : null, y: d === 0 ? at?.y ?? 0 : null, dx: null, dy: null, assignee: null, archived: null,
   };
 }
 // Вставить сразу после after (или в конец).
@@ -108,6 +109,23 @@ export function insert(l: Task[], t: Task, after?: string | null): Task[] {
 export const patch = (l: Task[], id: string, ch: Partial<Task>) => l.map((t) => (t.id === id ? { ...t, ...ch } : t));
 export const removeBranch = (l: Task[], id: string) => l.filter((t) => !under(l, t.id, id));
 
+// Архив: день ставится всей ветке — сервер (напоминания, get_tasks) отсекает строки без обхода предков.
+// Вернуть — всю ветку обратно, на прежнее место (родитель и порядок не трогались).
+export const archive = (l: Task[], id: string, day: string) => l.map((t) => (!t.archived && under(l, t.id, id) ? { ...t, archived: day } : t));
+export const unarchive = (l: Task[], id: string) => l.map((t) => (t.archived && under(l, t.id, id) ? { ...t, archived: null } : t));
+// Что видно на холсте и доске: без архива и без того, что лежит под архивной задачей (AI добавил в неё).
+export function live(l: Task[]): Task[] {
+  const m = new Map(l.map((t) => [t.id, t]));
+  const gone = (t: Task | undefined): boolean => !!t && (!!t.archived || gone(t.parent ? m.get(t.parent) : undefined));
+  return l.some((t) => t.archived) ? l.filter((t) => !gone(t)) : l;
+}
+// Вершины архива — то, что убирали (под ними — их подзадачи), в порядке холста.
+export const archiveRoots = (l: Task[]) => l.filter((t) => t.archived && !byId(l, t.parent)?.archived);
+
+// Порядок на доске: «В работе», «Надо», «Готово»; внутри — как на холсте (выше = важнее).
+const RANK: Record<Status, number> = { doing: 0, todo: 1, done: 2 };
+export const byStatus = (l: Task[]) => [...l].sort((a, b) => (a.status ? RANK[a.status] : 1) - (b.status ? RANK[b.status] : 1));
+
 export interface Pos { x: number; cy: number; d: number; h: number }
 export interface LayoutOpts { collapsed: Set<string>; hideDone: boolean; heights?: Record<string, number> }
 
@@ -115,7 +133,7 @@ export interface LayoutOpts { collapsed: Set<string>; hideDone: boolean; heights
 // Потом к каждому узлу добавляется свободный сдвиг его и всех предков.
 export function layout(l: Task[], { collapsed, hideDone, heights }: LayoutOpts) {
   const pos: Record<string, Pos> = {}, edges: [string, string][] = [];
-  const shown = (t: Task) => !(hideDone && t.status === "done");
+  const shown = (t: Task) => !t.archived && !(hideDone && t.status === "done");
   const children = new Map<string, Task[]>();
   for (const t of l) if (t.parent) children.set(t.parent, [...(children.get(t.parent) ?? []), t]);
   for (const r of roots(l)) {
@@ -220,7 +238,7 @@ export const isId = (v: unknown): v is string => typeof v === "string" && UUID.t
 // Строка (или правка по полям) из браузера → то, что можно положить в базу. Мусор — ошибка,
 // а не тихая правка. В правке остаются только присланные поля.
 export const TITLE_MAX = 2000;
-const FIELDS = ["parent", "title", "sort", "status", "color", "due", "x", "y", "dx", "dy", "assignee"] as const;
+const FIELDS = ["parent", "title", "sort", "status", "color", "due", "x", "y", "dx", "dy", "assignee", "archived"] as const;
 export function cleanPatch(raw: unknown): Patch {
   const r = (raw ?? {}) as Record<string, unknown>;
   if (!isId(r.id)) throw new Error("Неверный id задачи");
@@ -246,9 +264,9 @@ function clean(k: (typeof FIELDS)[number], v: unknown): unknown {
     case "color":
       if (v != null && !COLORS.includes(String(v))) throw new Error("Неверный цвет");
       return v ?? null;
-    case "due":
+    case "due": case "archived":
       if (v == null || v === "") return null;
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v))) throw new Error("Неверный срок");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v))) throw new Error(k === "due" ? "Неверный срок" : "Неверный день архива");
       return String(v);
     case "sort": return int(v) ?? 0;
     default: return int(v);

@@ -74,7 +74,7 @@ export async function loadTasks(me: Profile, board: string): Promise<Row[]> {
   await access(me, board);
   const db = warehouse();
   const data = await selectAll<Omit<Row, "parent"> & { parent_id: string | null }>((from, to) => db.from("tasks")
-    .select("id, parent_id, title, sort, status, color, due, x, y, dx, dy, assignee").eq("board_id", board)
+    .select("id, parent_id, title, sort, status, color, due, x, y, dx, dy, assignee, archived").eq("board_id", board)
     .order("sort").order("id").range(from, to));
   return data.map(({ parent_id, ...r }) => ({ ...r, parent: parent_id }));
 }
@@ -134,14 +134,14 @@ function openTasksButton(board?: string): Record<string, unknown> {
 }
 
 // Напоминание о сроках: раз в день, с 10:00 МСК (крон kind=ai, раз в час). Каждому — его задачи
-// со сроком сегодня и просроченные: личный холст — хозяину, общий — ответственному, а без него — хозяину.
+// со сроком сегодня и просроченные: личный холст — хозяину, общий — ответственному, а без него — хозяину. Архив — нет.
 export async function runTaskReminders(now = new Date()) {
   const today = mskDay(now);
   if (mskTime(now) < "10:00") return { sent: 0, skipped: "раньше 10:00" };
   const db = warehouse();
   const { data, error } = await db.from("tasks")
     .select("title, due, assignee, task_boards!inner(owner_id, title)")
-    .lte("due", today).in("status", ["todo", "doing"]).order("due").limit(5000);
+    .lte("due", today).in("status", ["todo", "doing"]).is("archived", null).order("due").limit(5000);
   if (error) throw new Error(error.message);
   const byUser = new Map<string, { title: string; due: string; board: string }[]>();
   for (const t of data ?? []) {

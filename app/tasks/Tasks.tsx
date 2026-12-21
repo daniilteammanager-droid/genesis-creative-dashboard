@@ -4,12 +4,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Icon, seg, chip, Spinner } from "@/components/ui";
 import type { Board, Person } from "@/lib/tasks/store";
 import {
-  blank, byId, depth, diff, fromRows, insert, kids, layout, move, NEXT, patch, placeFree, push, removeBranch, roots, rows,
-  type Row, type Task,
+  archive, archiveRoots, blank, byId, depth, diff, fromRows, insert, kids, layout, live, move, NEXT, patch, placeFree, push, removeBranch,
+  roots, rows, unarchive, type Row, type Task,
 } from "@/lib/tasks/tree";
+import { mskDay } from "@/lib/day";
 import Canvas from "./Canvas";
 import Kanban from "./Kanban";
 import TaskPanel from "./TaskPanel";
+import ArchivePanel from "./ArchivePanel";
 import BoardDialog from "./BoardDialog";
 import { TitleInput } from "./parts";
 
@@ -52,6 +54,7 @@ export default function Tasks({ me }: { me: string }) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [fitSignal, setFitSignal] = useState(0);
   const [dialog, setDialog] = useState<Board | "new" | null>(null);
+  const [showArchive, setShowArchive] = useState(false);
 
   /* ─── Сохранение ─── */
   // По очереди: дождался flush — всё, что было на экране, отправлено (или видна ошибка).
@@ -218,14 +221,23 @@ export default function Tasks({ me }: { me: string }) {
     return t;
   };
   const onEditKey = (id: string, key: "Enter" | "Tab" | "Escape", value: string) => {
-    const t = commit(id, value);
+    // На доске у старой задачи Enter только сохраняет, Esc — отменяет правку; следующая по Enter — у новой.
+    const wasFresh = fresh.current === id, board = view === "board" && !wasFresh;
+    const t = commit(id, board && key === "Escape" ? byId(listRef.current, id)?.title ?? value : value);
     if (!t) return;
-    if (key === "Enter") create(t.parent ?? t.id, t.parent ? t.id : null);
+    if (key === "Enter" && !board) create(t.parent ?? t.id, t.parent ? t.id : null);
     else if (key === "Tab" && view === "map") create(t.id);
   };
   const rename = (id: string) => { fresh.current = null; editingRef.current = id; setEditing(id); setSel(id); };
   // Удалить с подзадачами, без «Точно?»: вернуть — «Назад».
   const remove = (id: string) => { change((l) => removeBranch(l, id)); setSel(null); setPanel(false); };
+  // В архив — с подзадачами, сразу: вернуть — «Назад» или «Вернуть» в архиве.
+  const toArchive = (id: string) => { change((l) => archive(l, id, mskDay())); setSel(null); setPanel(false); };
+  const addSub = (parent: string, v: string) => {
+    const t = { ...blank(listRef.current, crypto.randomUUID(), parent), title: v };
+    change((l) => [...l, t]);
+    setCollapsed((c) => { if (!c.has(parent)) return c; const n = new Set(c); n.delete(parent); return n; });
+  };
 
   const title = (t: Task) => t.id === editing
     ? <TitleInput key={t.id} value={t.title} placeholder={["Карта", "Направление"][depth(list, t)] ?? "Задача"}
@@ -240,7 +252,7 @@ export default function Tasks({ me }: { me: string }) {
       if (dialog || e.isComposing || el.closest("input, textarea, [contenteditable]")) return;
       // По коду клавиши, а не букве: на русской раскладке ⌘Z — это ⌘Я.
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.code === "KeyZ") { e.preventDefault(); undo(); return; }
-      if (e.key === "Escape") { if (panel) setPanel(false); else setSel(null); return; }
+      if (e.key === "Escape") { if (panel) setPanel(false); else if (showArchive) setShowArchive(false); else setSel(null); return; }
       const t = byId(listRef.current, sel);
       if (t && (e.key === "Backspace" || e.key === "Delete")) { e.preventDefault(); remove(t.id); return; }
       if (!t || view !== "map") return;
@@ -256,14 +268,16 @@ export default function Tasks({ me }: { me: string }) {
   }, []);
 
   /* ─── Вид ─── */
-  const maps = useMemo(() => roots(list), [list]);
+  const visible = useMemo(() => live(list), [list]); // без архива
+  const archived = useMemo(() => archiveRoots(list).length, [list]);
+  const maps = useMemo(() => roots(visible), [visible]);
   const mapId = maps.some((m) => m.id === mapPick) ? mapPick : maps[0]?.id ?? null;
   const board = boards?.find((b) => b.id === boardId) ?? null;
   // Кому можно поручить: хозяин и участники общего холста. На личном ответственного нет.
   const members = board?.shared ? people.filter((x) => x.id === board.owner || board.members.includes(x.id)) : null;
   const who = (id: string) => people.find((x) => x.id === id)?.name ?? "Бывший участник";
   const opts = { collapsed, hideDone };
-  const selected = panel ? byId(list, sel) : undefined;
+  const selected = panel ? byId(visible, sel) : undefined;
   const closed = loading || (!!loadError && !list.length); // холст ещё не открылся — править нечего
 
   // Новая карта кнопкой — справа от всех, и холст вписывается, чтобы её было видно.
@@ -315,14 +329,19 @@ export default function Tasks({ me }: { me: string }) {
         <button type="button" className="btn btn-sm" onClick={undo} disabled={!canUndo} title="Отменить последнее действие (⌘Z)">
           <Icon name="undo" className="w-3.5 h-3.5" />Назад
         </button>
+        {view === "board" && (
+          <button type="button" className="btn btn-sm" onClick={() => { setPanel(false); setShowArchive(true); }} disabled={closed}>
+            <Icon name="archive" className="w-3.5 h-3.5" />Архив · {archived}
+          </button>
+        )}
         <button type="button" className="btn btn-primary btn-sm" onClick={newMap} disabled={closed}>+ Карта</button>
       </div>
       {/* Подсказка и «Сохраняю…» в одной строке: отдельной строкой статус дёргал раскладку под пальцем. */}
       <p className="text-xs text-hint -mt-1 flex gap-3">
         <span className="flex-1">{view === "map"
           ? "Выдели задачу: Tab — подзадача, Enter — следующая, Backspace — удалить, ⌘Z — назад. Тащи задачу куда угодно, на другую — вложить. ⋯ — настройки. Двойной клик по пустому месту — новая карта, два пальца — масштаб."
-          : by === "dir" ? "Enter в новой карточке — сразу следующая. Тащи карточку в другую колонку или выше — она важнее."
-          : "Задачи всех карт холста. Тащи карточку в другой статус, порядок — с холста."}</span>
+          : by === "dir" ? "Клик по карточке — меню: статус, подзадачи, архив. По названию — переименовать. Enter в новой карточке — сразу следующая. Тащи карточку в другую колонку или выше — она важнее."
+          : "Задачи всех карт холста. Клик по карточке — меню, по названию — переименовать. Тащи карточку в другой статус, порядок — с холста."}</span>
         <span className={`flex-none ${saveState === "ok" || saveState === "saving" ? "" : "text-red-400"}`}>
           {saveState === "saving" ? "Сохраняю…" : saveState === "ok" ? "" : `${saveState}. Пробую ещё раз`}
         </span>
@@ -332,7 +351,7 @@ export default function Tasks({ me }: { me: string }) {
         <div className="flex-1 grid place-items-center">{loading ? <Spinner /> : <p className="text-sm text-red-400">{loadError}</p>}</div>
       ) : view === "map" ? (
         <Canvas
-          list={list} sel={sel} editing={editing} collapsed={collapsed} hideDone={hideDone} fitSignal={fitSignal} title={title} who={who}
+          list={visible} sel={sel} editing={editing} collapsed={collapsed} hideDone={hideDone} fitSignal={fitSignal} title={title} who={who}
           onSelect={(id, open) => { setSel(id); if (open) setPanel(true); if (!id) setPanel(false); }}
           onCycle={(id) => change((l) => { const t = byId(l, id); return t?.status ? patch(l, id, { status: NEXT[t.status] }) : l; })}
           onToggle={(id) => setCollapsed((c) => { const n = new Set(c); if (!n.delete(id)) n.add(id); return n; })}
@@ -349,11 +368,15 @@ export default function Tasks({ me }: { me: string }) {
         />
       ) : (
         <Kanban
-          list={list} by={by} mapId={mapId} sel={sel} editing={editing} hideDone={hideDone} title={title} who={who}
+          list={visible} by={by} mapId={mapId} sel={sel} editing={editing} hideDone={hideDone} title={title} who={who}
           mine={onlyMine && board?.shared ? me : null}
-          onSelect={(id, open) => { setSel(id); if (open) setPanel(true); }}
+          onSelect={(id, open) => { setSel(id); if (open) { setShowArchive(false); setPanel(true); } }}
           onCycle={(id) => change((l) => { const t = byId(l, id); return t?.status ? patch(l, id, { status: NEXT[t.status] }) : l; })}
           onAdd={(parent) => create(parent)}
+          onAddSub={addSub}
+          onRename={rename}
+          onArchive={toArchive}
+          onDelete={remove}
           onMove={(id, target, w) => change((l) => move(l, id, target, w))}
           onStatus={(id, s) => change((l) => patch(l, id, { status: s }))}
         />
@@ -361,17 +384,22 @@ export default function Tasks({ me }: { me: string }) {
 
       {selected && (
         <TaskPanel
-          key={selected.id} list={list} task={selected} members={members}
+          key={selected.id} list={visible} task={selected} members={members}
           onChange={(ch) => change((l) => patch(l, selected.id, ch))}
           onCycle={(id) => change((l) => { const t = byId(l, id); return t?.status ? patch(l, id, { status: NEXT[t.status] }) : l; })}
           onGo={(id) => setSel(id)}
-          onAddSub={(v) => {
-            const t = { ...blank(listRef.current, crypto.randomUUID(), selected.id), title: v };
-            change((l) => [...l, t]);
-            setCollapsed((c) => { const n = new Set(c); n.delete(selected.id); return n; });
-          }}
+          onAddSub={(v) => addSub(selected.id, v)}
           onDelete={() => remove(selected.id)}
           onClose={() => setPanel(false)}
+        />
+      )}
+
+      {showArchive && !selected && (
+        <ArchivePanel
+          list={list}
+          onRestore={(id) => change((l) => unarchive(l, id))}
+          onDelete={remove}
+          onClose={() => setShowArchive(false)}
         />
       )}
 

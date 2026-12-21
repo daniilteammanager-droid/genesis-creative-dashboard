@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { warehouse } from "@/lib/warehouse/read";
 import { selfOf, type Profile } from "@/lib/auth/types";
 import { boards, createBoard, loadTasks, saveTasks, updateBoard, type Board } from "@/lib/tasks/store";
-import { blank, byId, depth, diff, fromRows, isId, kids, layout, mapOf, move, patch, progress, removeBranch, roots, rows, under, NW, STATUS, type Status, type Task } from "@/lib/tasks/tree";
+import { blank, byId, depth, diff, fromRows, isId, kids, layout, live, mapOf, move, patch, progress, removeBranch, roots, rows, under, NW, STATUS, type Status, type Task } from "@/lib/tasks/tree";
 import { mskDay } from "@/lib/day";
 import { ToolError, type ToolDef } from "./protocol";
 
@@ -290,7 +290,7 @@ const getTasks: Tool = {
     const out = [];
     for (const b of pick) {
       const l = fromRows(await loadTasks(me, b.id));
-      const lines = outline(l, { open: a.include_done !== true, dueBefore, mine: a.only_mine === true && b.shared ? me.id : null }, name);
+      const lines = outline(live(l), { open: a.include_done !== true, dueBefore, mine: a.only_mine === true && b.shared ? me.id : null }, name);
       const shown = lines.slice(0, left);
       left -= shown.length; more += lines.length - shown.length;
       out.push({

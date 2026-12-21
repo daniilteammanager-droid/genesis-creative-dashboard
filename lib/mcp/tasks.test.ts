@@ -5,7 +5,7 @@ import { diff, kids, rows, type Task } from "@/lib/tasks/tree";
 import type { Board } from "@/lib/tasks/store";
 
 const node = (id: string, parent: string | null, title: string, ext: Partial<Task> = {}): Task =>
-  ({ id, parent, title, status: null, color: null, due: null, x: parent ? null : 0, y: parent ? null : 0, dx: null, dy: null, assignee: null, ...ext });
+  ({ id, parent, title, status: null, color: null, due: null, x: parent ? null : 0, y: parent ? null : 0, dx: null, dy: null, assignee: null, archived: null, ...ext });
 // Карта M: направление D1 (задачи T1 — сделана, T2 — у Пети со сроком), направление D2 пустое.
 const base: Task[] = [
   node("M", null, "Запуск"), node("D1", "M", "Креативы"), node("D2", "M", "Кабинеты"),
