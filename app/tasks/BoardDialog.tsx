@@ -36,7 +36,7 @@ export default function BoardDialog({ board, people, me, onClose, onSaved }: {
   };
 
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 grid place-items-center bg-scrim p-4" onClick={onClose}>
       <div role="dialog" aria-label="Общий холст" onClick={(e) => e.stopPropagation()} className="card w-full max-w-md p-5 flex flex-col gap-4 max-h-[90dvh] overflow-y-auto">
         <div>
           <h2 className="text-lg font-semibold text-white">{board ? board.title : "Новый общий холст"}</h2>

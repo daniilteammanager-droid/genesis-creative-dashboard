@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { warehouse } from "@/lib/warehouse/read";
 import { selfOf, type Profile } from "@/lib/auth/types";
 import { boards, createBoard, loadTasks, saveTasks, updateBoard, type Board } from "@/lib/tasks/store";
-import { blank, byId, depth, diff, fromRows, isId, kids, layout, live, mapOf, move, patch, progress, removeBranch, roots, rows, under, NW, STATUS, type Status, type Task } from "@/lib/tasks/tree";
+import { blank, byId, depth, diff, fromRows, holder, isId, kids, layout, live, mapOf, move, patch, progress, removeBranch, roots, rows, under, NW, STATUS, type Status, type Task } from "@/lib/tasks/tree";
 import { mskDay } from "@/lib/day";
 import { ToolError, type ToolDef } from "./protocol";
 
@@ -52,14 +52,14 @@ export interface Line { id: string; kind: string; depth: number; title: string; 
 
 // Дерево холста строками в порядке карты: выше среди соседей = важнее. Карты и направления видны всегда
 // (чтобы было куда добавить), задачи — по фильтру; с фильтром «мои» или «срок до» — только путь к найденному.
-export function outline(l: Task[], f: { open: boolean; mine: string | null; dueBefore: string | null }, nameOf: (id: string) => string): Line[] {
+export function outline(l: Task[], f: { open: boolean; mine: ((t: Task) => boolean) | null; dueBefore: string | null }, nameOf: (id: string) => string): Line[] {
   const strict = !!f.mine || !!f.dueBefore;
   const d = new Map(l.map((t) => [t.id, depth(l, t)]));
   const keep = new Set<string>();
   for (const t of l) {
     if (d.get(t.id)! < 2) { if (!strict) keep.add(t.id); continue; }
     if (f.open && t.status === "done") continue;
-    if (f.mine && t.assignee !== f.mine) continue;
+    if (f.mine && !f.mine(t)) continue;
     if (f.dueBefore && !(t.due && t.due <= f.dueBefore)) continue;
     for (let p: Task | undefined = t; p; p = byId(l, p.parent)) keep.add(p.id);
   }
@@ -272,7 +272,7 @@ const getTasks: Tool = {
     type: "object",
     properties: {
       board: { type: "string", description: "id или название холста. Пусто — все холсты." },
-      only_mine: { type: "boolean", description: "Только задачи, где пользователь ответственный (на общих холстах; на личном — все)." },
+      only_mine: { type: "boolean", description: "Только задачи пользователя: где он ответственный, а на своём общем холсте — ещё и без ответственного. На личном — все." },
       due_before: { type: "string", description: "Только задачи со сроком не позже этого дня, YYYY-MM-DD (просроченные тоже)." },
       include_done: { type: "boolean", description: "Показать и сделанные задачи." },
       limit: { type: "integer", description: "Сколько узлов вернуть, 1–1000. По умолчанию 300." },
@@ -290,7 +290,9 @@ const getTasks: Tool = {
     const out = [];
     for (const b of pick) {
       const l = fromRows(await loadTasks(me, b.id));
-      const lines = outline(live(l), { open: a.include_done !== true, dueBefore, mine: a.only_mine === true && b.shared ? me.id : null }, name);
+      const on = (id: string) => (id === b.owner || b.members.includes(id)) && !!people.find((p) => p.id === id)?.active;
+      const mine = a.only_mine === true && b.shared ? (t: Task) => holder(t.assignee, b.owner, on) === me.id : null;
+      const lines = outline(live(l), { open: a.include_done !== true, dueBefore, mine }, name);
       const shown = lines.slice(0, left);
       left -= shown.length; more += lines.length - shown.length;
       out.push({

@@ -1,6 +1,6 @@
 // Самопроверка задач. Запуск: npx tsx lib/tasks/tree.test.ts
 import assert from "node:assert/strict";
-import { archive, archiveRoots, blank, byStatus, cleanPatch, cleanRow, diff, fromRows, insert, kids, layout, live, move, placeFree, progress, push, removeBranch, rows, unarchive, zone, NH, type Row, type Task } from "./tree";
+import { archive, archiveRoots, blank, byStatus, cleanPatch, cleanRow, diff, fromRows, holder, insert, kids, layout, live, move, placeFree, progress, push, removeBranch, rows, unarchive, zone, NH, type Row, type Task } from "./tree";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const t = (n: number, parent: number | null, extra: Partial<Task> = {}): Task => ({
@@ -57,6 +57,10 @@ assert.throws(() => cleanPatch({ id: id(4), archived: "вчера" }));
 // Доска: «В работе», «Надо», «Готово»; внутри статуса — порядок холста.
 assert.deepEqual(byStatus([t(1, 2, { status: "done" }), t(2, 2, { status: "todo" }), t(3, 2, { status: "doing" }), t(4, 2, { status: "todo" })]).map((x) => x.title), ["t3", "t2", "t4", "t1"]);
 assert.equal(progress(L, id(2)), "1/3");
+
+// За кем задача: за ответственным, без него или если он ушёл — за создателем холста.
+const onBoard = (x: string) => x === "вася";
+assert.deepEqual(["вася", "петя", null].map((a) => holder(a, "хозяин", onBoard)), ["вася", "хозяин", "хозяин"]);
 
 // Раскладка: родитель по центру детей, свободный сдвиг везёт ветку.
 const { pos } = layout(L, { collapsed: new Set(), hideDone: false });

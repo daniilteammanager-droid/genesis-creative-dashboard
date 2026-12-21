@@ -25,7 +25,7 @@ export interface KanbanProps {
   hideDone: boolean;
   title: (t: Task) => ReactNode;
   who: (id: string) => string;
-  mine: string | null;                     // «Только мои» — id того, чьи задачи показывать
+  mine: ((t: Task) => boolean) | null;     // «Только мои» — моя ли задача
   onSelect: (id: string, open?: boolean) => void;
   onCycle: (id: string) => void;
   onAdd: (parent: string) => void;
@@ -215,7 +215,7 @@ export default function Kanban(p: KanbanProps) {
   if (p.by === "dir") {
     const dirs = p.mapId ? kids(p.list, p.mapId) : [];
     cols = dirs.map((d) => {
-      const list = byStatus(kids(p.list, d.id).filter((t) => !(p.hideDone && t.status === "done") && (!p.mine || t.assignee === p.mine)));
+      const list = byStatus(kids(p.list, d.id).filter((t) => !(p.hideDone && t.status === "done") && (!p.mine || p.mine(t))));
       const todo = list.filter((t) => t.status !== "done"), done = list.filter((t) => t.status === "done");
       const on = !!target && "id" in target && target.id === d.id, unfolded = openDone.has(d.id);
       const toggle = () => setOpenDone((o) => { const n = new Set(o); if (!n.delete(d.id)) n.add(d.id); return n; });
@@ -236,7 +236,7 @@ export default function Kanban(p: KanbanProps) {
     );
   } else {
     cols = ORDER.filter((s) => !(p.hideDone && s === "done")).map((s) => {
-      const list = p.list.filter((t) => t.status === s && depth(p.list, t) >= 2 && (!p.mine || t.assignee === p.mine));
+      const list = p.list.filter((t) => t.status === s && depth(p.list, t) >= 2 && (!p.mine || p.mine(t)));
       const on = !!target && "status" in target && target.status === s;
       if (s === "done" && !doneCol) return (
         <button key={s} type="button" data-status={s} onClick={() => setDoneCol(true)} title="Показать готовые"

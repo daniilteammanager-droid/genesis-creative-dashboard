@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Icon, seg, chip, Spinner } from "@/components/ui";
 import type { Board, Person } from "@/lib/tasks/store";
 import {
-  archive, archiveRoots, blank, byId, depth, diff, fromRows, insert, kids, layout, live, move, NEXT, patch, placeFree, push, removeBranch,
+  archive, archiveRoots, blank, byId, depth, diff, fromRows, holder, insert, kids, layout, live, move, NEXT, patch, placeFree, push, Refused, removeBranch,
   roots, rows, unarchive, type Row, type Task,
 } from "@/lib/tasks/tree";
 import { mskDay } from "@/lib/day";
@@ -40,6 +40,7 @@ export default function Tasks({ me }: { me: string }) {
   const past = useRef<Task[][]>([]);
   const group = useRef<string | null>(null);
   const [canUndo, setCanUndo] = useState(false);
+  const fails = useRef(0); // сбоев подряд: каждый следующий повтор — вдвое позже
 
   const [sel, setSel] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
@@ -70,13 +71,16 @@ export default function Tasks({ me }: { me: string }) {
           // keepalive — запрос переживёт закрытие вкладки; браузер разрешает его телу до 64 КБ.
           const r = await fetch("/api/tasks", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: body.length < 30000 });
           const j = await r.json().catch(() => ({}));
-          if (!r.ok && !j.gone) throw new Error(j.error ?? "Не сохранилось");
+          if (!r.ok && !j.gone) throw new (r.status === 400 ? Refused : Error)(j.error ?? "Не сохранилось");
           return j.gone ?? [];
         });
-        setSaveState("ok");
+        setSaveState("ok"); fails.current = 0;
       } catch (e) {
-        setSaveState(e instanceof Error ? e.message : "Не сохранилось");
-        timer.current = setTimeout(run, 5000); // сеть моргнула — правки не теряем, пробуем ещё
+        const msg = e instanceof Error ? e.message : "Не сохранилось";
+        // Сервер такое не примет — по кругу не шлём: правку убирает «Назад», а следующая правка пробует снова.
+        if (e instanceof Refused) return setSaveState(`${msg}. Убери последнюю правку — «Назад»`);
+        setSaveState(`${msg}. Пробую ещё раз`);
+        timer.current = setTimeout(run, Math.min(5000 * 2 ** fails.current++, 60000)); // сеть моргнула — правки не теряем
       } finally {
         saving.current = false;
       }
@@ -115,11 +119,13 @@ export default function Tasks({ me }: { me: string }) {
   }, [flush]);
   const forget = () => { past.current = []; group.current = null; setCanUndo(false); };
 
-  // Ушёл со вкладки — дописать сразу, не дожидаясь таймера.
+  // Ушёл со вкладки или вернулась сеть — дописать сразу, не дожидаясь таймера.
   useEffect(() => {
     const hide = () => { if (document.visibilityState === "hidden") void flush(); };
+    const online = () => void flush();
     document.addEventListener("visibilitychange", hide);
-    return () => document.removeEventListener("visibilitychange", hide);
+    addEventListener("online", online);
+    return () => { document.removeEventListener("visibilitychange", hide); removeEventListener("online", online); };
   }, [flush]);
 
   /* ─── Загрузка ─── */
@@ -276,6 +282,8 @@ export default function Tasks({ me }: { me: string }) {
   // Кому можно поручить: хозяин и участники общего холста. На личном ответственного нет.
   const members = board?.shared ? people.filter((x) => x.id === board.owner || board.members.includes(x.id)) : null;
   const who = (id: string) => people.find((x) => x.id === id)?.name ?? "Бывший участник";
+  // «Только мои»: где я ответственный, а на своём холсте — и ничьи (как в напоминаниях о сроках).
+  const isMine = (t: Task) => !!board && holder(t.assignee, board.owner, (id) => !!members?.some((m) => m.id === id)) === me;
   const opts = { collapsed, hideDone };
   const selected = panel ? byId(visible, sel) : undefined;
   const closed = loading || (!!loadError && !list.length); // холст ещё не открылся — править нечего
@@ -343,7 +351,7 @@ export default function Tasks({ me }: { me: string }) {
           : by === "dir" ? "Клик по карточке — меню: статус, подзадачи, архив. По названию — переименовать. Enter в новой карточке — сразу следующая. Тащи карточку в другую колонку или выше — она важнее."
           : "Задачи всех карт холста. Клик по карточке — меню, по названию — переименовать. Тащи карточку в другой статус, порядок — с холста."}</span>
         <span className={`flex-none ${saveState === "ok" || saveState === "saving" ? "" : "text-red-400"}`}>
-          {saveState === "saving" ? "Сохраняю…" : saveState === "ok" ? "" : `${saveState}. Пробую ещё раз`}
+          {saveState === "saving" ? "Сохраняю…" : saveState === "ok" ? "" : saveState}
         </span>
       </p>
 
@@ -369,7 +377,7 @@ export default function Tasks({ me }: { me: string }) {
       ) : (
         <Kanban
           list={visible} by={by} mapId={mapId} sel={sel} editing={editing} hideDone={hideDone} title={title} who={who}
-          mine={onlyMine && board?.shared ? me : null}
+          mine={onlyMine && board?.shared ? isMine : null}
           onSelect={(id, open) => { setSel(id); if (open) { setShowArchive(false); setPanel(true); } }}
           onCycle={(id) => change((l) => { const t = byId(l, id); return t?.status ? patch(l, id, { status: NEXT[t.status] }) : l; })}
           onAdd={(parent) => create(parent)}
@@ -385,7 +393,8 @@ export default function Tasks({ me }: { me: string }) {
       {selected && (
         <TaskPanel
           key={selected.id} list={visible} task={selected} members={members}
-          onChange={(ch) => change((l) => patch(l, selected.id, ch))}
+          onChange={(ch) => change((l) => patch(l, selected.id, ch), "title" in ch ? `title:${selected.id}` : undefined)}
+          onTitleDone={() => { group.current = null; }}
           onCycle={(id) => change((l) => { const t = byId(l, id); return t?.status ? patch(l, id, { status: NEXT[t.status] }) : l; })}
           onGo={(id) => setSel(id)}
           onAddSub={(v) => addSub(selected.id, v)}

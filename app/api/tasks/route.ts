@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { getProfile } from "@/lib/auth/server";
 import { boards, loadTasks, people, saveTasks } from "@/lib/tasks/store";
+import { Refused } from "@/lib/tasks/tree";
 
 // Задачи. GET — мои холсты и люди команды; GET ?board=id — задачи холста.
 // POST { board, insert, patch, remove } — новые задачи целиком, правки по полям и удалённые id.
-// 409 { gone } — родителей уже удалили, ничего не записано (push в tree.ts пришлёт их снова). Доступ — в lib/tasks/store.ts.
+// 400 — такое не примем и со второго раза, 503 — сбой базы, страница повторит. 409 { gone } — родителей уже удалили, ничего не записано (push в tree.ts пришлёт их снова). Доступ — в lib/tasks/store.ts.
 
 const fail = (e: unknown, status: number) => NextResponse.json({ error: e instanceof Error ? e.message : "Ошибка" }, { status });
 
@@ -30,6 +31,6 @@ export async function POST(req: Request) {
     if (gone.length) return NextResponse.json({ error: "Родитель задачи не на этом холсте", gone }, { status: 409 });
     return NextResponse.json({ ok: true });
   } catch (e) {
-    return fail(e, 400);
+    return fail(e, e instanceof Refused ? 400 : 503);
   }
 }

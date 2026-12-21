@@ -14,6 +14,7 @@ export interface PanelProps {
   task: Task;
   members: Person[] | null;                // участники общего холста; null — личный, ответственного нет
   onChange: (ch: Partial<Task>) => void;
+  onTitleDone: () => void;                 // ушёл из поля названия: вся правка — один шаг «Назад»
   onCycle: (id: string) => void;
   onGo: (id: string) => void;
   onAddSub: (title: string) => void;
@@ -21,7 +22,7 @@ export interface PanelProps {
   onClose: () => void;
 }
 
-export default function TaskPanel({ list, task: t, members, onChange, onCycle, onGo, onAddSub, onDelete, onClose }: PanelProps) {
+export default function TaskPanel({ list, task: t, members, onChange, onTitleDone, onCycle, onGo, onAddSub, onDelete, onClose }: PanelProps) {
   const d = depth(list, t), sub = kids(list, t.id), inBranch = branchTasks(list, t.id).length;
   const where = d === 0 ? "Карта" : d === 1 ? `Направление · ${mapOf(list, t).title}` : `${mapOf(list, t).title} › ${dirOf(list, t).title}`;
   return (
@@ -30,8 +31,8 @@ export default function TaskPanel({ list, task: t, members, onChange, onCycle, o
         <span className="label truncate">{where}</span>
         <button type="button" onClick={onClose} title="Закрыть (Esc)" className="w-8 h-8 rounded-lg text-hint hover:text-white hover:bg-white/5">✕</button>
       </div>
-      <input key={t.id} className="field" defaultValue={t.title} aria-label="Название" maxLength={TITLE_MAX}
-             onChange={(e) => onChange({ title: e.target.value })}
+      <input key={t.id} className="field" value={t.title} aria-label="Название" maxLength={TITLE_MAX}
+             onChange={(e) => onChange({ title: e.target.value })} onBlur={onTitleDone}
              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
 
       {t.status && (

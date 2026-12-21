@@ -36,7 +36,7 @@ assert.deepEqual(open.map((x) => x.id), ["M", "D1", "T2", "D2"]);
 assert.equal(open[0].done, "1/2");
 assert.equal(open[2].assignee, "Петя");
 // «Мои» и «срок до» — только путь к найденному.
-assert.deepEqual(outline(base, { open: true, mine: "petya", dueBefore: null }, name).map((x) => x.id), ["M", "D1", "T2"]);
+assert.deepEqual(outline(base, { open: true, mine: (t) => t.assignee === "petya", dueBefore: null }, name).map((x) => x.id), ["M", "D1", "T2"]);
 assert.deepEqual(outline(base, { open: false, mine: null, dueBefore: "2026-11-19" }, name).map((x) => x.id), []);
 
 // Добавление: веткой, статус по умолчанию todo, top — выше прежних соседей и по порядку.

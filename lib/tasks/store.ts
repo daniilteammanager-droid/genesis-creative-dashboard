@@ -4,7 +4,7 @@ import { escapeHtml, notify } from "@/lib/telegram/links";
 import { dashboardUrl } from "@/lib/alerts/autocheck";
 import { mskDay, mskTime } from "@/lib/day";
 import { dayLabel } from "@/lib/calendar";
-import { cleanPatch, cleanRow, isId, type Patch, type Row } from "./tree";
+import { cleanPatch, cleanRow, holder, isId, Refused, type Patch, type Row } from "./tree";
 
 // Холсты задач в Supabase (050_tasks.sql). Личный холст — один у каждого, видит только хозяин,
 // даже владелец дашборда чужой не видит. Общий — хозяин и добавленные им люди.
@@ -58,7 +58,7 @@ export async function boards(me: Profile): Promise<Board[]> {
 
 // Холст, если он мне виден; иначе ошибка. Чужой личный не виден никому.
 async function access(me: Profile, id: string) {
-  if (!isId(id)) throw new Error("Неверный холст");
+  if (!isId(id)) throw new Refused("Неверный холст");
   const db = warehouse();
   const { data: b, error } = await db.from("task_boards").select("id, owner_id, shared, title").eq("id", id).maybeSingle();
   if (error) throw new Error(error.message);
@@ -67,7 +67,7 @@ async function access(me: Profile, id: string) {
     const { count } = await db.from("task_board_members").select("user_id", { count: "exact", head: true }).eq("board_id", id).eq("user_id", me.id);
     if (count) return b;
   }
-  throw new Error("Холст не найден");
+  throw new Refused("Холст не найден");
 }
 
 export async function loadTasks(me: Profile, board: string): Promise<Row[]> {
@@ -89,13 +89,13 @@ export async function saveTasks(me: Profile, board: string, rawInsert: unknown, 
   const insert = list(rawInsert).map(cleanRow);
   const patch = list(rawPatch).map(cleanPatch);
   const remove = list(rawRemove).filter(isId);
-  if (insert.length + patch.length + remove.length > MAX_TASKS) throw new Error("Слишком много изменений за раз");
+  if (insert.length + patch.length + remove.length > MAX_TASKS) throw new Refused("Слишком много изменений за раз");
   const db = warehouse();
   const have = await selectAll<{ id: string; assignee: string | null }>((from, to) =>
     db.from("tasks").select("id, assignee").eq("board_id", board).order("id").range(from, to));
   const was = new Map(have.map((r) => [r.id, r.assignee]));
   const fresh = insert.filter((r) => !was.has(r.id));
-  if (was.size + fresh.length - remove.length > MAX_TASKS) throw new Error(`На холсте не больше ${MAX_TASKS} задач`);
+  if (was.size + fresh.length - remove.length > MAX_TASKS) throw new Refused(`На холсте не больше ${MAX_TASKS} задач`);
   const assigned = [...insert, ...patch].filter((r: Patch) => r.assignee);
   if (assigned.length) {
     const can = new Set([b.owner_id as string]);
@@ -134,20 +134,28 @@ function openTasksButton(board?: string): Record<string, unknown> {
 }
 
 // Напоминание о сроках: раз в день, с 10:00 МСК (крон kind=ai, раз в час). Каждому — его задачи
-// со сроком сегодня и просроченные: личный холст — хозяину, общий — ответственному, а без него — хозяину. Архив — нет.
+// со сроком сегодня и просроченные: личный холст — хозяину, общий — ответственному, а без него — хозяину. Ответственный
+// ушёл с холста или отключён — тоже хозяину, иначе срок не увидел бы никто (или видел бы чужой). Архив — нет.
 export async function runTaskReminders(now = new Date()) {
   const today = mskDay(now);
   if (mskTime(now) < "10:00") return { sent: 0, skipped: "раньше 10:00" };
   const db = warehouse();
-  const { data, error } = await db.from("tasks")
-    .select("title, due, assignee, task_boards!inner(owner_id, title)")
-    .lte("due", today).in("status", ["todo", "doing"]).is("archived", null).order("due").limit(5000);
-  if (error) throw new Error(error.message);
+  interface Due { title: string; due: string; assignee: string | null; board_id: string; task_boards: { owner_id: string; title: string } }
+  const list = await selectAll<Due>((from, to) => db.from("tasks")
+    .select("title, due, assignee, board_id, task_boards!inner(owner_id, title)")
+    .lte("due", today).in("status", ["todo", "doing"]).is("archived", null).order("due").order("id").range(from, to));
+  const handed = [...new Set(list.filter((t) => t.assignee).map((t) => t.board_id))];
+  const [active, members] = handed.length ? await Promise.all([
+    people().then((l) => new Set(l.map((p) => p.id))),
+    db.from("task_board_members").select("board_id, user_id").in("board_id", handed).then(({ data, error }) => {
+      if (error) throw new Error(error.message);
+      return new Set((data ?? []).map((m) => `${m.board_id}:${m.user_id}`));
+    }),
+  ]) : [new Set<string>(), new Set<string>()];
   const byUser = new Map<string, { title: string; due: string; board: string }[]>();
-  for (const t of data ?? []) {
-    const b = t.task_boards as unknown as { owner_id: string; title: string };
-    const who = (t.assignee as string | null) ?? b.owner_id;
-    byUser.set(who, [...(byUser.get(who) ?? []), { title: t.title as string, due: t.due as string, board: b.title }]);
+  for (const t of list) {
+    const b = t.task_boards, who = holder(t.assignee, b.owner_id, (id) => active.has(id) && (id === b.owner_id || members.has(`${t.board_id}:${id}`)));
+    byUser.set(who, [...(byUser.get(who) ?? []), { title: t.title, due: t.due, board: b.title }]);
   }
   if (!byUser.size) return { sent: 0 };
   const { data: done } = await db.from("task_reminders").select("user_id").eq("day", today).in("user_id", [...byUser.keys()]);
@@ -194,7 +202,10 @@ export async function createBoard(me: Profile, title: unknown, members: unknown)
   const list = await cleanMembers(me, members);
   if (list.length) {
     const { error: e } = await db.from("task_board_members").insert(list.map((user_id) => ({ board_id: data.id, user_id })));
-    if (e) throw new Error(e.message);
+    if (e) { // холст без людей не оставляем: человек повторит, и их стало бы два
+      await db.from("task_boards").delete().eq("id", data.id);
+      throw new Error(e.message);
+    }
   }
   return data.id as string;
 }
@@ -210,13 +221,16 @@ export async function updateBoard(me: Profile, id: string, title: unknown, membe
   const db = warehouse();
   const { error } = await db.from("task_boards").update({ title: cleanTitle(title) }).eq("id", id);
   if (error) throw new Error(error.message);
+  // Сначала добавить новых, потом убрать лишних: сбой между запросами не оставит холст без людей, повтор всё доделает.
   const list = await cleanMembers(me, members);
-  const { error: e1 } = await db.from("task_board_members").delete().eq("board_id", id);
-  if (e1) throw new Error(e1.message);
   if (list.length) {
-    const { error: e2 } = await db.from("task_board_members").insert(list.map((user_id) => ({ board_id: id, user_id })));
-    if (e2) throw new Error(e2.message);
+    const { error: e1 } = await db.from("task_board_members")
+      .upsert(list.map((user_id) => ({ board_id: id, user_id })), { onConflict: "board_id,user_id", ignoreDuplicates: true });
+    if (e1) throw new Error(e1.message);
   }
+  const extra = db.from("task_board_members").delete().eq("board_id", id);
+  const { error: e2 } = await (list.length ? extra.not("user_id", "in", `(${list.join(",")})`) : extra);
+  if (e2) throw new Error(e2.message);
 }
 
 export async function deleteBoard(me: Profile, id: string) {
