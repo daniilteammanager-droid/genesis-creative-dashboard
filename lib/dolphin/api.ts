@@ -112,12 +112,21 @@ export function countriesFromNames(adsetName: string, campaignName: string): str
   return geo && geo !== "LATAM" ? [geo] : [];
 }
 
+// Дней разом. На каждый день Dolphin отдаёт список всех объявлений, что когда-либо были, по 100 на
+// страницу (больше не даёт): 21.12.2026 — 2021 объявление, 21 страница, ~20 с на день, 14 дней подряд —
+// 265 с. По два дня — около 140 запросов в минуту при лимите 180.
+// ponytail: время растёт с числом объявлений; за 4500 окно снова упрётся в 300 с — тогда окно короче.
+const DAYS_AT_ONCE = 2;
+
 // Расход по объявлениям по дням: по запросу на день (Dolphin отдаёт агрегат за
 // диапазон, дневной разбивки у списка нет). Деньги сразу в долларах.
 export async function dolphinAdDays(token: string, since: string, until: string): Promise<DolphinAdDay[]> {
-  const out: DolphinAdDay[] = [];
+  const days: string[] = [];
   for (let d = new Date(`${since}T00:00:00Z`); d.toISOString().slice(0, 10) <= until; d.setUTCDate(d.getUTCDate() + 1)) {
-    const day = d.toISOString().slice(0, 10);
+    days.push(d.toISOString().slice(0, 10));
+  }
+  const out: DolphinAdDay[] = [];
+  const readDay = async (day: string) => {
     const ads = await allPages<RawAd>(token, `/fb-ads?from_date=${day}&to_date=${day}&currency=USD&${COLUMNS}&${FLAGS}`);
     for (const a of ads) {
       const spend = n(a.stats?.spend), impressions = n(a.stats?.impressions);
@@ -143,7 +152,8 @@ export async function dolphinAdDays(token: string, since: string, until: string)
         countries: countriesFromNames(adset.name ?? "", campaign.name ?? ""),
       });
     }
-  }
+  };
+  for (let i = 0; i < days.length; i += DAYS_AT_ONCE) await Promise.all(days.slice(i, i + DAYS_AT_ONCE).map(readDay));
   return out.filter((r) => r.adId && r.accountId);
 }
 

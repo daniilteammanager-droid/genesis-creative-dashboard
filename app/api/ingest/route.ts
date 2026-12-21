@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { ingestForUser, usersToIngest, type IngestKind } from "@/lib/warehouse/ingest";
+import { ingestForUser, usersToIngest, windowLanes, type IngestKind, type IngestResult } from "@/lib/warehouse/ingest";
 import { metaTokensOf } from "@/lib/connections/metaKeys";
 import { getConnection } from "@/lib/connections/store";
 import { checkCabinets } from "@/lib/alerts/cabinets";
@@ -129,18 +129,27 @@ export async function POST(req: Request) {
 
   try {
     const users = await usersToIngest();
-    const results = [];
+    const results: (IngestResult | { userId: string; kind: IngestKind; error: string })[] = [];
     // Последовательно, а не веером: у каждого баера свой ключ Meta, но лимит
     // приложения общий на всех (Decision 042). Параллельный запуск четырёх
     // полных обходов — верный способ выбить его целиком.
-    for (const userId of users) {
-      try {
-        const backfill = kind === "today" && Date.now() - started < BACKFILL_BUDGET_MS;
-        results.push(await ingestForUser(userId, kind, { backfill }));
-      } catch (e) {
-        // Один упавший баер не должен ронять прогон остальных.
-        results.push({ userId, kind, error: e instanceof Error ? e.message : String(e) });
+    const run = async (ids: string[]) => {
+      for (const userId of ids) {
+        try {
+          const backfill = kind === "today" && Date.now() - started < BACKFILL_BUDGET_MS;
+          results.push(await ingestForUser(userId, kind, { backfill }));
+        } catch (e) {
+          // Один упавший баер не должен ронять прогон остальных.
+          results.push({ userId, kind, error: e instanceof Error ? e.message : String(e) });
+        }
       }
+    };
+    if (kind === "window") {
+      // Ключ не прочитался — считаем, что он есть: в общей очереди этот баер упадёт один.
+      const onMeta = await Promise.all(users.map((u) => metaTokensOf(u).then((k) => k.length > 0, () => true)));
+      await Promise.all(windowLanes(users, new Set(users.filter((_, i) => onMeta[i]))).map(run));
+    } else {
+      await run(users);
     }
     // Состояние кабинетов — на частом прогоне, отдельный крон для этого не нужен.
     // Его сбой не должен портить ответ о складе: склад уже записан.

@@ -80,6 +80,13 @@ export function nextChunk(from: string, floor: string, chunkDays: number): { sin
   return { since: since < floor ? floor : since, until };
 }
 
+// Очереди ночного окна. Лимит запросов Meta один на приложение (Decision 042) — баеры с ключами Meta
+// идут друг за другом. У Dolphin и TG Ads лимит свой на ключ: они идут рядом, и медленный не отрезает
+// остальных (17–20.12.2026 b6 на Dolphin съедал все 300 с функции, до b9 на TG Ads очередь не доходила).
+export function windowLanes(users: string[], onMeta: Set<string>): string[][] {
+  return [users.filter((u) => onMeta.has(u)), ...users.filter((u) => !onMeta.has(u)).map((u) => [u])];
+}
+
 // ─── Кабинеты человека ──────────────────────────────────────────────────────
 
 interface SeenAccount { name: string; created: string | null }

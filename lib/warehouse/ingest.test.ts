@@ -1,6 +1,6 @@
 // Самопроверка окна и догрузки. Запуск: npx tsx lib/warehouse/ingest.test.ts
 import assert from "node:assert/strict";
-import { nextChunk, windowFrom } from "./ingest";
+import { nextChunk, windowFrom, windowLanes } from "./ingest";
 import { deadKeyError } from "@/lib/connections/metaKeys";
 
 // Окно: «сегодня» — один день, полное — четырнадцать, включая опорный
@@ -22,5 +22,9 @@ assert.equal(nextChunk("2026-10-05", "2026-10-05", 14), null);
 assert.ok(deadKeyError("Meta account discovery failed: Meta API /me/businesses failed: Error validating access token: The session has been invalidated because the user changed their password"));
 assert.ok(!deadKeyError("Meta API /act_1/insights failed: The operation was aborted due to timeout"));
 assert.ok(!deadKeyError("Meta API failed: An unexpected error has occurred. Please retry your request later."));
+
+// Ночное окно: Meta — одной очередью в своём порядке, остальные — каждый сам по себе, никто не потерян
+assert.deepEqual(windowLanes(["b2", "b6", "b1", "b9"], new Set(["b1", "b2"])), [["b2", "b1"], ["b6"], ["b9"]]);
+assert.deepEqual(windowLanes(["b6"], new Set()), [[], ["b6"]]);
 
 console.log("ingest: окно и догрузка истории считаются верно");
