@@ -182,6 +182,10 @@ export function layout(l: Task[], { collapsed, hideDone, heights }: LayoutOpts) 
   return { pos, edges };
 }
 
+// Сдвинуть узел на by: карту — саму, узел внутри карты — от его места в раскладке.
+export const nudge = (l: Task[], id: string, by: { x: number; y: number }) => l.map((t) => (t.id !== id ? t
+  : t.parent ? { ...t, dx: (t.dx ?? 0) + by.x, dy: (t.dy ?? 0) + by.y } : { ...t, x: (t.x ?? 0) + by.x, y: (t.y ?? 0) + by.y }));
+
 // Отпустили узел на пустом месте холста: он остаётся там, где его бросили, а среди
 // соседей встаёт по высоте — выше = важнее, как и при перетаскивании на соседа.
 export function placeFree(l: Task[], id: string, opts: LayoutOpts): Task[] {

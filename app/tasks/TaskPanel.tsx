@@ -1,8 +1,10 @@
 "use client";
 
+import { useLayoutEffect, useRef } from "react";
 import { DatePicker } from "@/components/DatePicker";
 import { branchTasks, COLORS, depth, dirOf, kids, mapOf, STATUS, TITLE_MAX, type Task } from "@/lib/tasks/tree";
 import { seg } from "@/components/ui";
+import Select from "@/components/Select";
 import { StatusDot } from "./parts";
 import type { Person } from "@/lib/tasks/store";
 
@@ -24,6 +26,9 @@ export interface PanelProps {
 
 export default function TaskPanel({ list, task: t, members, onChange, onTitleDone, onCycle, onGo, onAddSub, onDelete, onClose }: PanelProps) {
   const d = depth(list, t), sub = kids(list, t.id), inBranch = branchTasks(list, t.id).length;
+  // Поле названия растёт в высоту: длинное видно целиком.
+  const name = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => { const el = name.current; if (el) { el.style.height = "0"; el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`; } }, [t.title]);
   const where = d === 0 ? "Карта" : d === 1 ? `Направление · ${mapOf(list, t).title}` : `${mapOf(list, t).title} › ${dirOf(list, t).title}`;
   return (
     <aside className="fixed inset-y-0 right-0 z-40 w-[360px] max-w-full overflow-y-auto bg-card border-l border-line-strong p-5 flex flex-col gap-4 shadow-2xl shadow-black/50" aria-label="Задача">
@@ -31,9 +36,9 @@ export default function TaskPanel({ list, task: t, members, onChange, onTitleDon
         <span className="label truncate">{where}</span>
         <button type="button" onClick={onClose} title="Закрыть (Esc)" className="w-8 h-8 rounded-lg text-hint hover:text-white hover:bg-white/5">✕</button>
       </div>
-      <input key={t.id} className="field" value={t.title} aria-label="Название" maxLength={TITLE_MAX}
-             onChange={(e) => onChange({ title: e.target.value })} onBlur={onTitleDone}
-             onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+      <textarea ref={name} rows={1} className="field flex-none resize-none overflow-hidden [overflow-wrap:anywhere]" value={t.title} aria-label="Название" maxLength={TITLE_MAX}
+                onChange={(e) => onChange({ title: e.target.value.replace(/\s*\n\s*/g, " ") })} onBlur={onTitleDone}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }} />
 
       {t.status && (
         <>
@@ -43,12 +48,12 @@ export default function TaskPanel({ list, task: t, members, onChange, onTitleDon
           </div>
           {members && (
             <div className="flex flex-col gap-2">
-              <label className="label" htmlFor="task-assignee">Ответственный</label>
-              <select id="task-assignee" className="field" value={t.assignee ?? ""} onChange={(e) => onChange({ assignee: e.target.value || null })}>
-                <option value="">Никто</option>
-                {members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-                {t.assignee && !members.some((m) => m.id === t.assignee) && <option value={t.assignee}>Бывший участник</option>}
-              </select>
+              <span className="label">Ответственный</span>
+              <Select label="Ответственный" value={t.assignee ?? ""} onChange={(v) => onChange({ assignee: v || null })}
+                      options={[
+                        { value: "", label: "Никто" }, ...members.map((m) => ({ value: m.id, label: m.name })),
+                        ...(t.assignee && !members.some((m) => m.id === t.assignee) ? [{ value: t.assignee, label: "Бывший участник" }] : []),
+                      ]} />
               <p className="text-[11px] text-hint">Ответственному придёт в Telegram, а в 10:00 МСК в день срока — напоминание.</p>
             </div>
           )}

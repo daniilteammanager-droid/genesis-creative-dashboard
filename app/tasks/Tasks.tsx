@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Icon, seg, chip, Spinner } from "@/components/ui";
 import type { Board, Person } from "@/lib/tasks/store";
 import {
-  archive, archiveRoots, blank, byId, depth, diff, fromRows, holder, insert, kids, layout, live, move, NEXT, patch, placeFree, push, Refused, removeBranch,
+  archive, archiveRoots, blank, byId, depth, diff, fromRows, holder, insert, kids, layout, live, move, NEXT, nudge, patch, placeFree, push, Refused, removeBranch,
   roots, rows, unarchive, type Row, type Task,
 } from "@/lib/tasks/tree";
 import { mskDay } from "@/lib/day";
@@ -37,6 +37,7 @@ export default function Tasks({ me }: { me: string }) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saving = useRef(false);
   const queue = useRef(Promise.resolve());
+  const held = useRef(false); // тащат задачу
   const past = useRef<Task[][]>([]);
   const group = useRef<string | null>(null);
   const [canUndo, setCanUndo] = useState(false);
@@ -179,7 +180,7 @@ export default function Tasks({ me }: { me: string }) {
   useEffect(() => {
     if (!boardId) return;
     const pull = async () => {
-      const idle = () => !timer.current && !saving.current && !editingRef.current && boardRef.current === boardId;
+      const idle = () => !timer.current && !saving.current && !editingRef.current && !held.current && boardRef.current === boardId;
       const was = listRef.current;
       if (document.visibilityState !== "visible" || !idle() || dirty()) return;
       const rs = await fetchRows(boardId).catch(() => null);
@@ -284,6 +285,7 @@ export default function Tasks({ me }: { me: string }) {
   const who = (id: string) => people.find((x) => x.id === id)?.name ?? "Бывший участник";
   // «Только мои»: где я ответственный, а на своём холсте — и ничьи (как в напоминаниях о сроках).
   const isMine = (t: Task) => !!board && holder(t.assignee, board.owner, (id) => !!members?.some((m) => m.id === id)) === me;
+  const hold = (on: boolean) => { held.current = on; };
   const opts = { collapsed, hideDone };
   const selected = panel ? byId(visible, sel) : undefined;
   const closed = loading || (!!loadError && !list.length); // холст ещё не открылся — править нечего
@@ -366,17 +368,14 @@ export default function Tasks({ me }: { me: string }) {
           onAdd={(id) => create(id)}
           onRename={rename}
           onCreateMap={(at) => create(null, null, at)}
-          onShift={(id, x, y) => change((l) => (byId(l, id)?.parent ? patch(l, id, { dx: x, dy: y }) : patch(l, id, { x, y })), `drag:${id}`)}
-          onDrop={(id, target, heights) => {
-            if (target) change((l) => move(l, id, target.id, target.w), `drag:${id}`);
-            else if (byId(listRef.current, id)?.parent) change((l) => placeFree(l, id, { ...opts, heights }), `drag:${id}`);
-            group.current = null; // перетаскивание кончилось: следующее — уже новый шаг
-          }}
+          onHold={hold}
+          onDrop={(id, target, by, heights) => change((l) => (target ? move(l, id, target.id, target.w) : placeFree(nudge(l, id, by), id, { ...opts, heights })))}
           onTidy={() => change((l) => l.map((t) => (t.dx || t.dy ? { ...t, dx: null, dy: null } : t)))}
         />
       ) : (
         <Kanban
           list={visible} by={by} mapId={mapId} sel={sel} editing={editing} hideDone={hideDone} title={title} who={who}
+          onHold={hold}
           mine={onlyMine && board?.shared ? isMine : null}
           onSelect={(id, open) => { setSel(id); if (open) { setShowArchive(false); setPanel(true); } }}
           onCycle={(id) => change((l) => { const t = byId(l, id); return t?.status ? patch(l, id, { status: NEXT[t.status] }) : l; })}

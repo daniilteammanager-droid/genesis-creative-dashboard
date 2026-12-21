@@ -1,6 +1,6 @@
 // Самопроверка задач. Запуск: npx tsx lib/tasks/tree.test.ts
 import assert from "node:assert/strict";
-import { archive, archiveRoots, blank, byStatus, cleanPatch, cleanRow, diff, fromRows, holder, insert, kids, layout, live, move, placeFree, progress, push, removeBranch, rows, unarchive, zone, NH, type Row, type Task } from "./tree";
+import { archive, archiveRoots, blank, byStatus, cleanPatch, cleanRow, diff, fromRows, holder, insert, kids, layout, live, move, nudge, placeFree, progress, push, removeBranch, rows, unarchive, zone, NH, type Row, type Task } from "./tree";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const t = (n: number, parent: number | null, extra: Partial<Task> = {}): Task => ({
@@ -80,6 +80,9 @@ assert.equal(layout(L.map((x) => (x.id === id(4) ? { ...x, title: "з".repeat(50
 // Бросили задачу на пустом месте ниже соседа — встала после него и осталась там, где бросили.
 const opts = { collapsed: new Set<string>(), hideDone: false };
 const dropped = L.map((x) => (x.id === id(4) ? { ...x, dy: 200 } : x));
+// Сдвиг за указателем: узел внутри карты — от его места в раскладке (копится), карта — сама; остальные не тронуты.
+assert.deepEqual(nudge(nudge(L, id(4), { x: 5, y: 150 }), id(4), { x: -5, y: 50 }), L.map((x) => (x.id === id(4) ? { ...x, dx: 0, dy: 200 } : x)));
+assert.deepEqual(nudge(L, id(1), { x: 10, y: -10 }).filter((x) => x.id === id(1)).map((x) => [x.x, x.y]), L.filter((x) => x.id === id(1)).map((x) => [(x.x ?? 0) + 10, (x.y ?? 0) - 10]));
 const where = layout(dropped, opts).pos[id(4)];
 const free = placeFree(dropped, id(4), opts);
 assert.deepEqual(names(free, 2), ["t5", "t4"]);
