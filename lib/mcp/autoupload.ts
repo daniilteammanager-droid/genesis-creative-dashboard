@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { warehouse } from "@/lib/warehouse/read";
 import { selfOf, type Profile } from "@/lib/auth/types";
-import { accountDetails, myAccounts, myCreatives, myLandings, verifiedAdvertisers } from "@/lib/autoupload/options";
+import { accountDetails, myAccounts, myCreatives, myLandings, pourAccounts, verifiedAdvertisers } from "@/lib/autoupload/options";
 import { cancelJob, createJob, listJobs, planFor, resumeJob } from "@/lib/autoupload/jobs";
-import { ACTORS, CTAS, EU_DEFAULT, EU_DEFAULT_NAME, FUNNEL_LANDERS, GEOS, MARKERS, TARGETS, cabCode, type Plan } from "@/lib/autoupload/plan";
+import { ACTORS, CTAS, FUNNEL_LANDERS, GEOS, MARKERS, TARGETS, cabCode, type Plan } from "@/lib/autoupload/plan";
+import { verifOf, type EuInput, type EuSeen, type PlanEu } from "@/lib/autoupload/eu";
+import { euCheck, personalDsa, saveVerif, savedVerifs, setPersonalDsa } from "@/lib/autoupload/euStore";
 import { draftInput, expandSet, type DraftForm } from "@/lib/autoupload/sets";
 import { issueUpload } from "@/lib/creatives/upload";
 import { mskDay, mskTime } from "@/lib/day";
@@ -48,6 +50,19 @@ export function draftByName<T extends { name: string }>(drafts: T[], want: strin
   return hit;
 }
 
+// ЕС словами: откуда DSA, есть ли вериф.
+const SOURCE = { build: "сборка", personal: "личное", cabinet: "кабинет" } as const;
+export const euView = (eu: PlanEu) => ({
+  verified_advertiser_id: eu.identity ?? "без верифа",
+  dsa_beneficiary: eu.beneficiary || "нет — Meta откажет (подкод 3858081)",
+  dsa_payor: eu.payor || "нет — Meta откажет (подкод 3858079)",
+  dsa_source: eu.from ? { beneficiary: eu.from.beneficiary ? SOURCE[eu.from.beneficiary] : undefined, payor: eu.from.payor ? SOURCE[eu.from.payor] : undefined } : undefined,
+  categories: eu.categories.length ? eu.categories : undefined,
+});
+export const euLine = (e: EuSeen | null) => e
+  ? `DSA ${e.dsa_beneficiary ?? "—"} / ${e.dsa_payor ?? "—"} · ${e.verif ? `вериф ${e.verif}` : "без верифа"}${e.categories.length ? ` · ${e.categories.join(", ")}` : ""}`
+  : "не прочиталось";
+
 // План — коротко, для показа человеку перед заливом.
 export function planView(p: Plan, max = 20) {
   return {
@@ -55,7 +70,7 @@ export function planView(p: Plan, max = 20) {
     campaigns: p.campaigns.slice(0, max).map((c) => ({
       cabinet: `${c.cab} (${c.accountId})`, name: c.name, geo: c.geo, budget_usd: c.budgetUsd ?? "ABO — у адсетов", bid_cap_usd: c.bidCapUsd ?? undefined,
       start: `${c.startLocal.replace("T", " ")} (время кабинета)`, link: c.landingUrl,
-      eu: c.eu ? { dsa_beneficiary: c.eu.beneficiary, dsa_payor: c.eu.payor, verified_advertiser_id: c.eu.identity, categories: c.eu.categories } : undefined,
+      eu: c.eu ? euView(c.eu) : undefined,
       adsets: c.adsets.map((a) => ({ name: a.name, country: a.country, budget_usd: a.budgetUsd ?? undefined, ads: a.ads.map((x) => x.name) })),
     })),
     more_campaigns: Math.max(0, p.campaigns.length - max) || undefined,
@@ -94,9 +109,26 @@ async function formFor(me: Profile, a: Record<string, unknown>): Promise<DraftFo
   if (date) f.date = date;
   if (typeof a.paused === "boolean") f.paused = a.paused;
   if (Number.isInteger(a.campaign_number)) f.campaignNumber = a.campaign_number as number;
-  const eu = Object.entries({ beneficiary: str(a.dsa_beneficiary), payor: str(a.dsa_payor), identity: str(a.verified_advertiser_id) }).filter(([, v]) => v);
-  if (eu.length) f.eu = { ...f.eu, ...Object.fromEntries(eu) };
+  const eu = euArgs(a);
+  if (eu.general) f.eu = { ...f.eu, ...eu.general };
+  if (eu.byAccount) f.euByAccount = { ...f.euByAccount, ...eu.byAccount };
   return f;
+}
+
+// Вериф и DSA из аргументов: общие (verified_advertiser_id, dsa_beneficiary, dsa_payor) и по кабинету (eu_by_account).
+export function euArgs(a: Record<string, unknown>): { general?: EuInput; byAccount?: Record<string, EuInput> } {
+  const one = (x: Record<string, unknown>): EuInput | undefined => {
+    const e = Object.fromEntries(Object.entries({ beneficiary: str(x.dsa_beneficiary), payor: str(x.dsa_payor), identity: str(x.verified_advertiser_id) }).filter(([, v]) => v));
+    try { verifOf(e.identity); } catch (err) { throw new ToolError((err as Error).message); }
+    return Object.keys(e).length ? e : undefined;
+  };
+  const by = a.eu_by_account && typeof a.eu_by_account === "object" && !Array.isArray(a.eu_by_account)
+    ? Object.fromEntries(Object.entries(a.eu_by_account as Record<string, Record<string, unknown>>).flatMap(([k, v]) => {
+      const e = v && typeof v === "object" ? one(v) : undefined;
+      return e ? [[k.trim().replace(/^act_/, ""), e]] : [];
+    }))
+    : {};
+  return { general: one(a), byAccount: Object.keys(by).length ? by : undefined };
 }
 
 // 1-1-1: какие кампании раскроет каждый сет — omit_key кладут в form.omitted, чтобы убрать лишнюю.
@@ -109,11 +141,14 @@ export function setChildren(f: DraftForm) {
 async function planOf(me: Profile, a: Record<string, unknown>) {
   const form = await formFor(me, a);
   // Ссылки Torro нужны, только если у кампании нет своей: лишний раз Torro не трогаем.
-  const [accounts, landings] = await Promise.all([myAccounts(me), form.campaigns.some((c) => !c.landingUrl) ? myLandings(me).catch(() => []) : Promise.resolve([])]);
+  // Кабинет — любой живой, который видит ключ залива (Decision 146): не закреплённый за баером проверяется вживую.
+  const [{ accounts, dead }, landings] = await Promise.all([
+    pourAccounts(me, form.accountIds).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); }),
+    form.campaigns.some((c) => !c.landingUrl) ? myLandings(me).catch(() => []) : Promise.resolve([]),
+  ]);
   const alive = new Set(accounts.map((x) => x.id));
-  const dead = form.accountIds.filter((id) => !alive.has(id));
-  const plan = await planFor(me, draftInput(form, alive, landings)).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
-  return { plan, form, notice: dead.length ? `Не живые или не твои кабинеты убраны из залива: ${dead.join(", ")}` : undefined };
+  const plan = await planFor(me, draftInput(form, alive, landings), accounts).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
+  return { plan, form, notice: dead.length ? `Убраны из залива: ${dead.map((d) => `${d.id} — ${d.why}`).join("; ")}` : undefined };
 }
 
 // ── Инструменты ──────────────────────────────────────────────────────────────
@@ -124,12 +159,16 @@ const PLAN_PROPS = {
   date: { type: "string", description: "Дата в именах кампаний, YYYY-MM-DD. Пусто — как в сборке." },
   paused: { type: "boolean", description: "true — создать на паузе, false — сразу активными. Пусто — как в сборке. Спроси человека." },
   campaign_number: { type: "integer", description: "С какого N нумеровать кампании. Пусто — как в сборке." },
-  dsa_beneficiary: { type: "string", description: `Испания (ЕС): рекламодатель в адсетах ESP. Пусто — как в сборке, иначе «${EU_DEFAULT.beneficiary}».` },
-  dsa_payor: { type: "string", description: `Испания (ЕС): плательщик в адсетах ESP. Пусто — как в сборке, иначе «${EU_DEFAULT.payor}».` },
-  verified_advertiser_id: { type: "string", description: `Испания: подтверждённый рекламодатель (ID) — без него Meta с 10.12.2026 не создаёт адсеты ESP; уходит с категорией SPAIN_FINSERV. Какие есть у кабинета — get_verified_advertisers. Пусто — как в сборке, иначе ${EU_DEFAULT.identity} (${EU_DEFAULT_NAME}).` },
+  verified_advertiser_id: { type: "string", description: "ЕС (ESP, DEU): ID верифа (подтверждённого рекламодателя) во все кабинеты без своего; none — без верифа. Пусто — как в сборке, а там пусто — без верифа: адсет уходит только с DSA, и если кабинету вериф нужен, Meta откажет (подкод 3858634). Какие ID есть — get_verified_advertisers. Дашборд ID не подставляет." },
+  dsa_beneficiary: { type: "string", description: "ЕС (ESP, DEU): рекламодатель DSA во все кабинеты без своего. Пусто — как в сборке, иначе личное значение баера (set_dsa_default), иначе по умолчанию у кабинета в Meta." },
+  dsa_payor: { type: "string", description: "ЕС: плательщик DSA, как dsa_beneficiary." },
+  eu_by_account: {
+    type: "object", additionalProperties: { type: "object", properties: { verified_advertiser_id: { type: "string" }, dsa_beneficiary: { type: "string" }, dsa_payor: { type: "string" } } },
+    description: "ЕС по кабинету: { \"<id кабинета>\": { verified_advertiser_id (или none), dsa_beneficiary, dsa_payor } }. Своё у кабинета главнее общего; чего нет — берётся общее.",
+  },
   form: {
     type: "object",
-    description: "Сборка целиком, если нет сохранённой, — та же форма, что на странице «Автозалив»: accountIds[] (id кабинетов), pixelId (общий для всех кабинетов), pageId (FP по умолчанию), date (YYYY-MM-DD), campaignNumber (с какого N), budget (бюджет по умолчанию, $), oneToOne (1-1-1: из каждой строки кампаний — сет, кампания на каждый «адсет × креатив»), abo (бюджет на адсетах, не на кампании), paused, text {primaryText, headline, description, cta: LEARN_MORE | SIGN_UP | MESSAGE_PAGE}, adsets[] {id, target: BROAD | INT | RETARGET, customAudienceId (для RETARGET), label, creatives[] {key, code, kind: video | image} — из get_autoupload_options → creatives}, campaigns[] {key, geo (ESP, ARG, MEX, COL, CHL, PER, PRY, URY, ECU, PAN), actor (ROMAN | RICKY), funnel (TG | WA), marker (NEW | EXP | MIX), lander (TG: TGR, MTG, VSL1, VSL2, KAL1, KAL2; WA: ART1, ART2, ART3), landingUrl (ссылка MVP из landings — к ней дописывается трекинг: b, pixel, макросы; своя ссылка — в объявление ровно как есть, без изменений; пусто — свежая MVP своей серии), pageId (своя FP), budgetUsd (свой бюджет), bidCapEnabled + bidCapUsd, startAtByAccount {id кабинета: \"ЧЧ:ММ\"}, campaignName (шаблон имени, токены {{CAB}} {{DATE}} {{GEO}} {{FACE}} {{FUNNEL}} {{MARKER}} {{LANDER}} {{N}}), adsetNames[] (шаблоны имён адсетов по порядку набора), adsetBudgets[] (ABO: бюджет каждого адсета)}, eu {beneficiary, payor, identity} (Испания: рекламодатель, плательщик и подтверждённый рекламодатель для адсетов ESP; пусто — по умолчанию), omitted[] (1-1-1: omit_key кампаний сета, которые убрать — их даёт preview_autoupload → set_campaigns).",
+    description: "Сборка целиком, если нет сохранённой, — та же форма, что на странице «Автозалив»: accountIds[] (id кабинетов), pixelId (общий для всех кабинетов), pageId (FP по умолчанию), date (YYYY-MM-DD), campaignNumber (с какого N), budget (бюджет по умолчанию, $), oneToOne (1-1-1: из каждой строки кампаний — сет, кампания на каждый «адсет × креатив»), abo (бюджет на адсетах, не на кампании), paused, text {primaryText, headline, description, cta: LEARN_MORE | SIGN_UP | MESSAGE_PAGE}, adsets[] {id, target: BROAD | INT | RETARGET, customAudienceId (для RETARGET), label, creatives[] {key, code, kind: video | image} — из get_autoupload_options → creatives}, campaigns[] {key, geo (ESP, ARG, MEX, COL, CHL, PER, PRY, URY, ECU, PAN, DEU — у Германии ссылку landingUrl дай явно), actor (ROMAN | RICKY), funnel (TG | WA), marker (NEW | EXP | MIX), lander (TG: TGR, MTG, VSL1, VSL2, KAL1, KAL2; WA: ART1, ART2, ART3), landingUrl (ссылка MVP из landings — к ней дописывается трекинг: b, pixel, макросы; своя ссылка — в объявление ровно как есть, без изменений; пусто — свежая MVP своей серии), pageId (своя FP), budgetUsd (свой бюджет), bidCapEnabled + bidCapUsd, startAtByAccount {id кабинета: \"ЧЧ:ММ\"}, campaignName (шаблон имени, токены {{CAB}} {{DATE}} {{GEO}} {{FACE}} {{FUNNEL}} {{MARKER}} {{LANDER}} {{N}}), adsetNames[] (шаблоны имён адсетов по порядку набора), adsetBudgets[] (ABO: бюджет каждого адсета)}, eu {beneficiary, payor, identity} (ЕС — ESP и DEU: DSA и ID верифа для всех кабинетов; identity пусто или none — без верифа), euByAccount {id кабинета: {beneficiary, payor, identity}} (то же по кабинету), omitted[] (1-1-1: omit_key кампаний сета, которые убрать — их даёт preview_autoupload → set_campaigns).",
   },
 };
 
@@ -146,7 +185,7 @@ export const foldersView = (items: { face: string | null; folder: string }[]) =>
 const getOptions: Tool = {
   name: "get_autoupload_options",
   title: "Автозалив: из чего собирать",
-  description: "Что есть для автозалива, как на странице «Автозалив»: свои живые кабинеты (refresh — перепроверить вживую, как «Обновить кабинеты»), сохранённые сборки, ссылки MVP (лендинги Torro), креативы своей Медиатеки (поиск по коду, лицу, папке, подходу, версии; folder — где лежит, folders — папки по вкладкам лица), допустимые GEO, лица, воронки, ленды, аудитории и CTA. Заливает своё приложение автозалива, а без него — активная прилка Meta (get_meta_keys). С account_id — ещё пиксели, Facebook-страницы и подтверждённые рекламодатели этого кабинета (вживую из Meta).",  inputSchema: {
+  description: "Что есть для автозалива, как на странице «Автозалив»: свои живые кабинеты (refresh — перепроверить вживую, как «Обновить кабинеты»), сохранённые сборки, ссылки MVP (лендинги Torro), креативы своей Медиатеки (поиск по коду, лицу, папке, подходу, версии; folder — где лежит, folders — папки по вкладкам лица), допустимые GEO, лица, воронки, ленды, аудитории и CTA. Заливает своё приложение автозалива, а без него — активная прилка Meta (get_meta_keys). Кабинет можно взять и не из списка — любой живой, который видит ключ залива. С account_id — ещё пиксели и Facebook-страницы этого кабинета (вживую из Meta). eu — личный DSA баера и сохранённые ID верифа.",  inputSchema: {
     type: "object",
     properties: {
       account_id: { type: "string", description: "Кабинет, для которого нужны пиксели и страницы." },
@@ -162,7 +201,9 @@ const getOptions: Tool = {
   },
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true, title: "Автозалив: из чего собирать" },
   async run({ me }, a) {
-    const [accounts, landings, creatives, saved] = await Promise.all([myAccounts(me, a.refresh === true), myLandings(me).catch(() => []), myCreatives(me), drafts(me.id)]);
+    const [accounts, landings, creatives, saved, dsa, verifs] = await Promise.all([
+      myAccounts(me, a.refresh === true), myLandings(me).catch(() => []), myCreatives(me), drafts(me.id), personalDsa(me.id).catch(() => null), savedVerifs(me.id).catch(() => []),
+    ]);
     const q = str(a.search).toLowerCase(), face = str(a.face).toUpperCase(), approach = str(a.approach).toLowerCase(), version = str(a.version).toLowerCase();
     const folder = str(a.folder).toLowerCase(), folderOk = (f: string) => !folder || (f || "без подхода").toLowerCase() === folder;
     const found = creatives.filter((c) => (!q || c.code.includes(q)) && (!face || c.face === face) && (!approach || c.approach === approach) && (!version || c.version === version) && folderOk(c.folder));
@@ -180,9 +221,12 @@ const getOptions: Tool = {
       creatives: found.slice(0, limit).map((c) => ({ code: c.code, key: c.key, kind: c.kind, face: c.face, folder: c.folder || "без подхода", approach: c.approach || undefined, version: c.version || undefined, uploaded: c.uploadedAt.slice(0, 10) })),
       folders: foldersView(creatives),
       more_creatives: Math.max(0, found.length - limit) || undefined,
-      pixels: details?.pixels, pages: details?.pages, verified_advertisers: details?.advertisers,
+      pixels: details?.pixels, pages: details?.pages,
       allowed: { geos: GEOS, actors: ACTORS, markers: MARKERS, funnels: FUNNEL_LANDERS, targets: TARGETS, ctas: CTAS },
-      eu_defaults: { dsa_beneficiary: EU_DEFAULT.beneficiary, dsa_payor: EU_DEFAULT.payor, verified_advertiser_id: EU_DEFAULT.identity, verified_advertiser_name: EU_DEFAULT_NAME },
+      eu: {
+        personal_dsa: dsa ? { dsa_beneficiary: dsa.beneficiary ?? undefined, dsa_payor: dsa.payor ?? undefined } : "нет — set_dsa_default",
+        saved_verifs: verifs.map((v) => ({ verified_advertiser_id: v.id, label: v.label ?? undefined })),
+      },
     };
   },
 };
@@ -190,12 +234,14 @@ const getOptions: Tool = {
 const previewAutoupload: Tool = {
   name: "preview_autoupload",
   title: "Автозалив: проверить сборку",
-  description: "Собрать план залива, ничего не создавая, — как «Проверить сборку» на странице: какие кампании, адсеты и объявления в каких кабинетах, с какими именами, бюджетами, временем старта, на паузе или нет. Покажи план человеку целиком и спроси, заливать ли. Отдаёт plan_id — его ждёт launch_autoupload. Видео, которое уже лежит в кабинете под кодом креатива (и залитое руками), автозалив находит и берёт сам, второй раз не грузит: отдельного поля для этого нет и не нужно. Креатив всё равно выбирай из Медиатеки; нет его там — сначала загрузи (get_media_upload_url).",
+  description: "Собрать план залива, ничего не создавая, — как «Проверить сборку» на странице: какие кампании, адсеты и объявления в каких кабинетах, с какими именами, бюджетами, временем старта, на паузе или нет. ЕС (ESP, DEU) — eu_check по каждой паре «кабинет + гео»: вериф, DSA и откуда он, и ответ Meta на пробный адсет (validate_only, ничего не создаёт): пропускает, отказала (её слова и подкод) или не проверено. Это подсказка: залить можно и при отказе. Покажи план человеку целиком и спроси, заливать ли. Отдаёт plan_id — его ждёт launch_autoupload. Видео, которое уже лежит в кабинете под кодом креатива (и залитое руками), автозалив находит и берёт сам, второй раз не грузит: отдельного поля для этого нет и не нужно. Креатив всё равно выбирай из Медиатеки; нет его там — сначала загрузи (get_media_upload_url).",
   inputSchema: { type: "object", properties: PLAN_PROPS, additionalProperties: false },
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false, title: "Автозалив: проверить сборку" },
   async run({ me }, a) {
     const { plan, form, notice } = await planOf(me, a);
-    return { plan_id: planPrint(plan), ...planView(plan), set_campaigns: setChildren(form), notice };
+    const check = await euCheck(me.id, plan).catch(() => []);
+    const eu_check = check.map((x) => ({ cabinet: `${x.cab} (${x.account_id})`, geo: x.geo, ...euView({ identity: x.verified_advertiser_id, beneficiary: x.dsa_beneficiary, payor: x.dsa_payor, categories: [], from: x.from }), meta: x.text }));
+    return { plan_id: planPrint(plan), ...planView(plan), eu_check: eu_check.length ? eu_check : undefined, set_campaigns: setChildren(form), notice };
   },
 };
 
@@ -224,22 +270,66 @@ const launchAutoupload: Tool = {
 
 const getAdvertisers: Tool = {
   name: "get_verified_advertisers",
-  title: "Автозалив: подтверждённые рекламодатели",
-  description: "Подтверждённые рекламодатели своих кабинетов для Испании — что ставить в verified_advertiser_id у preview_autoupload и launch_autoupload: с 10.12.2026 Meta не создаёт адсеты на Испанию без него. Весь список, доступный кабинету, Meta наружу не отдаёт (он есть только в Ads Manager): здесь — рекламодатели из последних 100 адсетов каждого кабинета (accounts — в каких нашёлся) и рекламодатель по умолчанию. Нужного нет — возьми его ID в Ads Manager и передай как есть. Вживую из Meta.",
+  title: "Автозалив: ID верифа",
+  description: "ID верифа (подтверждённого рекламодателя) для гео ЕС — что ставить в verified_advertiser_id или eu_by_account. Два списка: saved — сохранённые баером с подписью (save_verified_advertiser; ID, с которым Meta создала адсет, сохраняется сам), found — найденные в последних 100 адсетах каждого кабинета, с днём последнего такого адсета. Дефолта и имён нет: весь список верифов Meta наружу не отдаёт (только Ads Manager), имя по ID — тоже. Нужного нет — возьми ID в Ads Manager. found читается вживую и тратит лимит запросов кабинета — не зови по кругу.",
   inputSchema: {
     type: "object",
-    properties: { account_ids: { type: "array", items: { type: "string" }, description: "Кабинеты, 1–20 (get_autoupload_options → cabinets)." } },
+    properties: { account_ids: { type: "array", items: { type: "string" }, description: "Кабинеты, 1–20 (get_autoupload_options → cabinets или любой живой, который видит ключ залива)." } },
     required: ["account_ids"],
     additionalProperties: false,
   },
-  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true, title: "Автозалив: подтверждённые рекламодатели" },
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true, title: "Автозалив: ID верифа" },
   async run({ me }, a) {
     const ids = Array.isArray(a.account_ids) ? [...new Set(a.account_ids.map((x) => String(x).trim().replace(/^act_/, "")).filter(Boolean))] : [];
-    const found = await verifiedAdvertisers(me, ids).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
+    const r = await verifiedAdvertisers(me, ids).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
     return {
-      default: { verified_advertiser_id: EU_DEFAULT.identity, name: EU_DEFAULT_NAME, dsa_beneficiary: EU_DEFAULT.beneficiary, dsa_payor: EU_DEFAULT.payor },
-      found: found.map((x) => ({ verified_advertiser_id: x.id, name: x.name || undefined, accounts: x.accounts })),
+      saved: r.saved.map((v) => ({ verified_advertiser_id: v.id, label: v.label ?? undefined })),
+      found: r.found.map((f) => ({
+        cabinet: `${f.cab} (${f.account_id})`, error: f.error,
+        ids: f.found.map((x) => ({ verified_advertiser_id: x.id, last_adset: x.last ? at(x.last) : undefined })),
+      })),
     };
+  },
+};
+
+const saveAdvertiser: Tool = {
+  name: "save_verified_advertiser",
+  title: "Автозалив: сохранить ID верифа",
+  description: "Сохранённые ID верифа баера (get_verified_advertisers → saved): добавить ID с подписью, переименовать — тот же ID с новой подписью, delete: true — убрать из сохранённых (в адсетах кабинета он остаётся). Сохранённый ID в залив сам не подставляется — его передают в verified_advertiser_id или eu_by_account.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      verified_advertiser_id: { type: "string", description: "ID верифа, цифрами." },
+      label: { type: "string", description: "Подпись, до 120 знаков: чей это вериф. Пусто — без подписи." },
+      delete: { type: "boolean", description: "true — убрать из сохранённых." },
+    },
+    required: ["verified_advertiser_id"],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false, title: "Автозалив: сохранить ID верифа" },
+  async run({ me }, a) {
+    await saveVerif(me.id, str(a.verified_advertiser_id), str(a.label), a.delete === true).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
+    return { saved: (await savedVerifs(me.id)).map((v) => ({ verified_advertiser_id: v.id, label: v.label ?? undefined })) };
+  },
+};
+
+const setDsa: Tool = {
+  name: "set_dsa_default",
+  title: "Автозалив: личный DSA",
+  description: "Личный DSA баера — рекламодатель и плательщик для адсетов ЕС (ESP, DEU), когда в сборке их нет: сборка → личный → по умолчанию у кабинета в Meta. Оба пустые — личного значения больше нет. Меняет значение для всех будущих заливов баера: спроси человека.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      dsa_beneficiary: { type: "string", description: "Рекламодатель DSA, как в Ads Manager (например «Roman B.»)." },
+      dsa_payor: { type: "string", description: "Плательщик DSA. Пусто — тот же, что рекламодатель." },
+    },
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false, title: "Автозалив: личный DSA" },
+  async run({ me }, a) {
+    const b = str(a.dsa_beneficiary), p = str(a.dsa_payor) || b;
+    const r = await setPersonalDsa(me.id, selfOf(me).id, b, p).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
+    return r ? { personal_dsa: { dsa_beneficiary: r.beneficiary ?? undefined, dsa_payor: r.payor ?? undefined } } : { personal_dsa: null, note: "Личного DSA больше нет: в адсеты ЕС — из сборки, иначе по умолчанию у кабинета" };
   },
 };
 
@@ -248,7 +338,7 @@ const STATUS: Record<string, string> = { creating: "Заливается", creat
 const getJobs: Tool = {
   name: "get_autoupload_jobs",
   title: "Автозалив: заливы",
-  description: "Последние 20 заливов, как список на странице «Автозалив»: статус, этап, ошибка, сколько кампаний и объявлений уже создано, кто залил, имена кампаний.",
+  description: "Последние 20 заливов, как список на странице «Автозалив»: статус, этап, ошибка, сколько кампаний и объявлений уже создано, кто залил, имена кампаний. eu — адсеты ЕС: что отправили → что Meta сохранила (same: false — расхождение; лишняя SPAIN_FINSERV — не расхождение, её дописывает Meta). past_errors — на чём залив вставал до resume_autoupload.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false, title: "Автозалив: заливы" },
   async run({ me }) {
@@ -256,6 +346,8 @@ const getJobs: Tool = {
       jobs: (await listJobs(me.id)).map((j) => ({
         job_id: j.id, status: STATUS[j.status] ?? j.status, stage: j.stage ?? undefined, error: j.error ?? undefined, created: at(j.createdAt),
         by: j.by ?? undefined, planned: j.summary, done: j.done, campaigns: j.names.slice(0, 10), more_campaigns: Math.max(0, j.names.length - 10) || undefined,
+        eu: j.eu.length ? j.eu.slice(0, 20).map((x) => ({ adset: `${x.campaign} › ${x.adset}`, sent: euLine(x.sent), saved: euLine(x.saved), same: x.same })) : undefined,
+        past_errors: j.pastErrors.length ? j.pastErrors : undefined,
       })),
     };
   },
@@ -277,12 +369,21 @@ const cancelAutoupload: Tool = {
 const resumeAutoupload: Tool = {
   name: "resume_autoupload",
   title: "Автозалив: продолжить упавший залив",
-  description: "Продолжить залив со статусом «Ошибка» с места, где он встал: созданное уже записано и второй раз не создаётся, крон продолжит в течение минуты. Лимит приложения Meta — сначала смени активную прилку (set_active_meta_key); лимит кабинета (80000–80014) залив ждёт сам, для него этот инструмент не нужен. Ошибку в самой сборке (пиксель, страница, ссылка) так не исправить — нужен новый залив.",
-  inputSchema: { type: "object", properties: { job_id: { type: "string", description: "job_id из get_autoupload_jobs." } }, required: ["job_id"], additionalProperties: false },
+  description: "Продолжить залив со статусом «Ошибка» с места, где он встал: созданное уже записано и второй раз не создаётся, крон продолжит в течение минуты. Meta отказала в адсете ЕС (нет верифа 3858634, нет DSA 3858081 / 3858079, неверный ID) — передай verified_advertiser_id, dsa_beneficiary, dsa_payor или eu_by_account: они встанут в ещё не созданные адсеты ЕС, первым — в уже созданную кампанию, где Meta отказала; созданные адсеты не меняются. Лимит приложения Meta — сначала смени активную прилку (set_active_meta_key); лимит кабинета (80000–80014) залив ждёт сам, для него этот инструмент не нужен. Ошибку в самой сборке (пиксель, страница, ссылка) так не исправить — нужен новый залив.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      job_id: { type: "string", description: "job_id из get_autoupload_jobs." },
+      verified_advertiser_id: PLAN_PROPS.verified_advertiser_id, dsa_beneficiary: PLAN_PROPS.dsa_beneficiary, dsa_payor: PLAN_PROPS.dsa_payor, eu_by_account: PLAN_PROPS.eu_by_account,
+    },
+    required: ["job_id"],
+    additionalProperties: false,
+  },
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true, title: "Автозалив: продолжить залив" },
   async run({ me }, a) {
-    await resumeJob(me.id, str(a.job_id)).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
-    return { resumed: true, note: "Крон продолжит залив в течение минуты, а если идёт другой залив — после него; ход — get_autoupload_jobs." };
+    const eu = euArgs(a);
+    const changed = await resumeJob(me.id, str(a.job_id), eu).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); });
+    return { resumed: true, eu_changed_campaigns: changed || undefined, note: "Крон продолжит залив в течение минуты, а если идёт другой залив — после него; ход — get_autoupload_jobs." };
   },
 };
 
@@ -326,4 +427,4 @@ const uploadUrl: Tool = {
   },
 };
 
-export const AUTOUPLOAD_TOOLS: Tool[] = [getOptions, getAdvertisers, previewAutoupload, launchAutoupload, getJobs, resumeAutoupload, cancelAutoupload, saveDraft, uploadUrl];
+export const AUTOUPLOAD_TOOLS: Tool[] = [getOptions, getAdvertisers, saveAdvertiser, setDsa, previewAutoupload, launchAutoupload, getJobs, resumeAutoupload, cancelAutoupload, saveDraft, uploadUrl];

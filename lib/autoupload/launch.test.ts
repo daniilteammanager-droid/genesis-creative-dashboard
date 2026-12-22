@@ -1,10 +1,11 @@
 // Самопроверка загрузки видео кусками. Сеть подменена: Meta (resumable upload) и R2 (Range)
 // отвечают как в жизни. Запуск: npx tsx lib/autoupload/launch.test.ts
 import assert from "node:assert/strict";
-import { advance, campaignBudget, ensureMedia, euFields, pickVideo, type Job, type JobState } from "./launch";
-import { cancelJob, nextJob, runNext, type OpenJob } from "./jobs";
+import { advance, campaignBudget, ensureMedia, pickVideo, type Job, type JobState } from "./launch";
+import { cancelJob, nextJob, resumeJob, runNext, type OpenJob } from "./jobs";
 import { encryptSecret } from "@/lib/connections/crypto";
-import { euOf, type Plan, type PlanCampaign } from "./plan";
+import { type Plan, type PlanCampaign } from "./plan";
+import { euMatch, euOf } from "./eu";
 
 // CBO — сумма и стратегия на кампании; ABO — без них, и Meta (с v24) требует ответа про общий бюджет адсетов.
 assert.deepEqual(campaignBudget(20, "LOWEST_COST_WITHOUT_CAP", 1, "USD"), { daily_budget: "2000", bid_strategy: "LOWEST_COST_WITHOUT_CAP" });
@@ -81,7 +82,7 @@ assert.deepEqual(pickVideo("videoM2FXtoro.mp4", titles), { id: "old", exact: tru
 const KEY = "b1/vid-storytell-t76-v110-b1-es-es.mp4";
 const camp = (accountId: string, geo: string, iso: string): PlanCampaign => ({
   accountId, cab: `CAB${accountId}`, name: `${accountId}_${geo}`, geo, actor: "ROMAN", set: null, pixelId: "px", pageId: "pg", landingUrl: "https://l",
-  budgetUsd: 20, bidCapUsd: null, startLocal: "2026-12-04T10:00", eu: euOf({ beneficiary: "Guide Agadir" }, geo),
+  budgetUsd: 20, bidCapUsd: null, startLocal: "2026-12-04T10:00", eu: euOf({ beneficiary: "Roman B.", payor: "Roman B.", identity: "555" }, undefined, geo),
   adsets: [{ name: `${geo}_BROAD`, country: iso, target: "BROAD", ads: [{ name: `vid-storytell-t76-v110-b1-es-${iso.toLowerCase()}`, key: KEY, kind: "video" }] }],
 });
 const plan: Plan = {
@@ -89,7 +90,13 @@ const plan: Plan = {
   summary: { campaigns: 4, adsets: 4, ads: 4, accounts: 2, sets: 0, bidCaps: 0 },
 };
 Object.assign(process.env, { NEXT_PUBLIC_SUPABASE_URL: "https://db.example", SUPABASE_SERVICE_ROLE_KEY: "k", CONNECTIONS_SECRET: "0123456789abcdef" });
-const made: string[] = [], stages: string[] = [], adsetBodies = new Map<string, URLSearchParams>();
+const made: string[] = [], stages: string[] = [], adsetBodies = new Map<string, URLSearchParams>(), adsetById = new Map<string, URLSearchParams>();
+// Что Meta отдаёт, когда адсет читают после создания: то, что пришло, и SPAIN_FINSERV, которую она дописывает сама.
+const readBack = (b: URLSearchParams) => {
+  const cats = b.get("regional_regulated_categories"), ids = b.get("regional_regulation_identities");
+  return { dsa_beneficiary: b.get("dsa_beneficiary") ?? undefined, dsa_payor: b.get("dsa_payor") ?? undefined,
+    regional_regulated_categories: cats ? ["SPAIN_FINSERV", ...JSON.parse(cats)] : undefined, regional_regulation_identities: ids ? JSON.parse(ids) : undefined };
+};
 let limited = true, uploads = 0, n = 0;
 // Таблица заданий с одной строкой: запись проходит, только если статус тот, что в условии.
 let row: Record<string, unknown> = { id: "j1", user_id: "u1", status: "creating", lease_until: null }, dbDown = false;
@@ -109,6 +116,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const url = input instanceof Request ? input.url : String(input);
   if (url.startsWith("https://db.example")) {
     if (url.includes("/autoupload_keys")) return Response.json([{ token_enc: encryptSecret("t"), secret_enc: null }]);
+    if (url.includes("/autoupload_verifs")) return Response.json(init?.method && init.method !== "GET" ? [] : [{ identity: "999", label: "вериф Романа" }]);
     return jobsTable(new URL(url), init);
   }
   const path = new URL(url).pathname.replace("/v26.0/", "");
@@ -117,9 +125,11 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     if (path.endsWith("/advideos")) { uploads++; return Response.json({ error: { message: "загрузка не нужна" } }, { status: 400 }); }
     if (limited && path === "act_1111/ads" && made.some((x) => x.startsWith("act_1111/ads"))) return Response.json({ error: { message: "too many calls", code: 80004 } }, { status: 400 });
     if (!path.endsWith("/adcreatives")) made.push(`${path} ${b.get("name")}`);
-    if (path.endsWith("/adsets")) adsetBodies.set(String(b.get("name")), b);
-    return Response.json({ id: `id${++n}` });
+    const id = `id${++n}`;
+    if (path.endsWith("/adsets")) { adsetBodies.set(String(b.get("name")), b); adsetById.set(id, b); }
+    return Response.json({ id });
   }
+  if (adsetById.has(path)) return Response.json(readBack(adsetById.get(path)!));
   if (path.endsWith("/advideos")) return Response.json({ data: [{ id: "vid9", title: "VID-storytell-t76-v110-b1-es-es.MP4", status: { video_status: "ready" } }] });
   if (path.endsWith("/adspixels")) return Response.json({ data: [{ id: "px" }] });
   if (path === "vid9") return Response.json({ status: { video_status: "ready" } });
@@ -151,15 +161,15 @@ assert.equal(await advance(job, Date.now() + 60_000), true);
 assert.equal(uploads, 0);
 assert.equal(made.length, 12);                                                                  // 4 кампании, 4 адсета, 4 объявления
 assert.equal(new Set(made).size, 12);
-// Испания — DSA и подтверждённый рекламодатель с категорией, как в эталонном адсете (10.12.2026); Перу — без них.
+// Испания — DSA и вериф без SPAIN_FINSERV (Decision 145); Перу — без них. Адсет прочитан после создания: сохранилось то же.
 const esp = adsetBodies.get("ESP_BROAD")!, per = adsetBodies.get("PER_BROAD")!;
-assert.deepEqual([esp.get("dsa_beneficiary"), esp.get("dsa_payor")], ["Guide Agadir", "Guide Agadir"]);
-assert.equal(esp.get("regional_regulated_categories"), '["SPAIN_FINSERV","VOLUNTARY_VERIFICATION"]');
-assert.equal(esp.get("regional_regulation_identities"), '{"universal_beneficiary":"1119054194334634","universal_payer":"1119054194334634"}');
+assert.deepEqual([esp.get("dsa_beneficiary"), esp.get("dsa_payor")], ["Roman B.", "Roman B."]);
+assert.equal(esp.get("regional_regulated_categories"), '["VOLUNTARY_VERIFICATION"]');
+assert.equal(esp.get("regional_regulation_identities"), '{"universal_beneficiary":"555","universal_payer":"555"}');
 assert.equal(per.get("dsa_beneficiary") ?? per.get("regional_regulation_identities"), null);
-// План до 10.12.2026 — DSA строкой, как раньше.
-assert.deepEqual(euFields({ dsa: "Roman B." }), { dsa_beneficiary: "Roman B.", dsa_payor: "Roman B." });
-assert.deepEqual(euFields({ eu: null, dsa: null }), {});
+const back = job.state.created[0].adsets[0].eu!;
+assert.ok(euMatch(back.sent, back.saved), "лишняя SPAIN_FINSERV в адсете — не расхождение");
+assert.equal(job.state.created[2].adsets[0].eu, undefined, "Перу не читаем");
 
 // Дальше — залив из одной кампании целиком, через очередь: сбои Meta и базы, отмена.
 const one = { ...plan, campaigns: [camp("3333", "ESP", "ES")] };
@@ -216,6 +226,38 @@ withMeta((path, init) => {
 await runNext("u1"); await runNext("u1");
 assert.equal(row.status, "created");
 assert.equal((row.state as JobState).created[0].id, "mine");
+
+// (8) Meta отказала в адсете Испании (3858634) в одном кабинете: новые кампании Испании там не создаются, созданная не трогается,
+// Мексика того же кабинета и Испания другого заливаются; «Ошибка» с ID кабинета и сохранёнными. resume с ID — дальше, без дублей.
+const euCamp = (acc: string, geo: string, iso: string, k: number): PlanCampaign => ({ ...camp(acc, geo, iso), name: `${acc}_${geo}_${k}`, eu: euOf(undefined, undefined, geo, { beneficiary: "Roman B.", payor: "Roman B." }),
+  adsets: [{ ...camp(acc, geo, iso).adsets[0], name: `${acc}_${geo}_${k}_BROAD` }] });
+const euPlan: Plan = { ...plan, campaigns: [euCamp("4444", "ESP", "ES", 1), euCamp("4444", "ESP", "ES", 2), euCamp("4444", "MEX", "MX", 3), euCamp("5555", "ESP", "ES", 4)] };
+row = { id: "j1", user_id: "u1", status: "creating", lease_until: null, plan: euPlan, state: null }; made.length = 0;
+withMeta((path, init) => {
+  const b = init?.body as URLSearchParams | undefined;
+  if (init?.method === "POST" && path === "act_4444/adsets" && b?.get("targeting")?.includes('"ES"') && !b.get("regional_regulation_identities")) {
+    return Response.json({ error: { message: "Invalid parameter", error_user_msg: "Укажите подтверждённого рекламодателя", code: 100, error_subcode: 3858634 } }, { status: 400 });
+  }
+  if (init?.method !== "POST" && path === "act_4444/adsets") return Response.json({ data: [{ created_time: "2026-12-20T10:00:00+0000", regional_regulation_identities: { universal_beneficiary: "1682762036977255" } }] });
+  return undefined;
+});
+await runNext("u1");
+assert.equal(row.status, "failed");
+assert.match(String(row.error), /CAB4444 \(4444\) · ESP: кампания 4444_ESP_1 — Meta отказала, нужен вериф\. Meta: Укажите подтверждённого рекламодателя \(подкод 3858634\)\. ID верифа в адсетах кабинета: 1682762036977255/);
+assert.match(String(row.error), /Сохранённые ID: 999 «вериф Романа»/);
+assert.deepEqual(made.filter((x) => x.includes("/campaigns")).map((x) => x.split(" ")[1]), ["4444_ESP_1", "4444_MEX_3", "5555_ESP_4"]);
+assert.equal(made.filter((x) => / act_\d+\/ads /.test(` ${x}`)).length, 2);
+assert.equal(await resumeJob("u1", "j1", { general: { identity: "1682762036977255" } }), 2, "только кампании, где адсеты ещё не созданы");
+assert.equal((row.state as JobState).euStop, undefined);
+assert.deepEqual((row.state as JobState).errors?.length, 1, "прежняя ошибка не теряется");
+row.lease_until = null;
+await runNext("u1");
+assert.equal(row.status, "created");
+assert.deepEqual(made.filter((x) => x.includes("/campaigns")).map((x) => x.split(" ")[1]), ["4444_ESP_1", "4444_MEX_3", "5555_ESP_4", "4444_ESP_2"], "кампания 1 не создана второй раз");
+assert.equal(made.filter((x) => / act_\d+\/ads /.test(` ${x}`)).length, 4);
+assert.equal(adsetBodies.get("4444_ESP_1_BROAD")!.get("regional_regulation_identities"), '{"universal_beneficiary":"1682762036977255","universal_payer":"1682762036977255"}');
+assert.equal(adsetBodies.get("5555_ESP_4_BROAD")!.get("regional_regulation_identities"), null, "созданный адсет другого кабинета не меняли");
+assert.equal(adsetBodies.get("5555_ESP_4_BROAD")!.get("dsa_beneficiary"), "Roman B.");
 
 // Отменили, пока проход создаёт адсет: дальше ничего не создаётся, а кампанию удаляет сам проход.
 restart();

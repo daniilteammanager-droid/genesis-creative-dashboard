@@ -69,7 +69,7 @@ export interface CabinetAlert {
   payUrl: string | null;
 }
 
-interface MetaAccount {
+export interface MetaAccount {
   id: string;
   name?: string;
   account_status: number;

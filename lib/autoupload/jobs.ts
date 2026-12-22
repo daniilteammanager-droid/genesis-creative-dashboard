@@ -1,7 +1,9 @@
 import { warehouse } from "@/lib/warehouse/read";
 import { accountsLeft, advance, cancelCreated, isBlocked, MetaError, type Job, type JobState } from "./launch";
 import { buildPlan, type Plan, type PlanInput } from "./plan";
-import { myAccounts, myCreatives, myLandings, stemOf } from "./options";
+import { myCreatives, myLandings, pourAccounts, stemOf, type PourAccount } from "./options";
+import { cabinetDsa, personalDsa } from "./euStore";
+import { euMatch, needCabinetDsa, patchEu, type EuInput } from "./eu";
 import { getConnection } from "@/lib/connections/store";
 import type { Profile } from "@/lib/auth/types";
 
@@ -21,10 +23,13 @@ export async function createJob(userId: string, plan: Plan, actorId = userId): P
   return data.id as string;
 }
 
-// Сборка → план, как у страницы: кабинеты — свои живые, креативы — только из своей Медиатеки (ключ сверяется
-// заново), нейминг и проверки — buildPlan. Общий для /api/autoupload и AI-доступа (lib/mcp/autoupload.ts).
-export async function planFor(me: Profile, input: PlanInput): Promise<Plan> {
-  const accounts = new Map((await myAccounts(me)).map((a) => [a.id, a]));
+// Сборка → план, как у страницы: кабинеты — живые, которые видит ключ залива (pourAccounts), креативы — только из своей
+// Медиатеки (ключ сверяется заново), DSA, которого нет в сборке, — личный баера, иначе кабинета в Meta (Decision 145),
+// нейминг и проверки — buildPlan. Общий для /api/autoupload и AI-доступа (lib/mcp/autoupload.ts); там кабинеты уже проверены — known.
+export async function planFor(me: Profile, input: PlanInput, known?: PourAccount[]): Promise<Plan> {
+  const pour = known ? { accounts: known, dead: [] } : await pourAccounts(me, input.accountIds ?? []);
+  if (pour.dead.length) throw new Error(`Не залить: ${pour.dead.map((d) => `${d.id} — ${d.why}`).join("; ")}`);
+  const accounts = new Map(pour.accounts.map((a) => [a.id, a]));
   // Креативы — только свои из Медиатеки: ключ из формы сверяется заново. Ключ в форме
   // устаревает: воркер пережимает X.mov в X.mp4 и удаляет .mov, сборка лежит с прошлой недели —
   // тот же файл ищем по имени без расширения, а чего нет совсем — называем поимённо.
@@ -43,8 +48,10 @@ export async function planFor(me: Profile, input: PlanInput): Promise<Plan> {
   if (missing.length) {
     throw new Error(`Нет в твоей Медиатеке: ${[...new Set(missing)].join(", ")}. Файл удалили или переименовали — убери его из адсета и добавь заново из Медиатеки.`);
   }
-  const conn = await getConnection(me.id).catch(() => null);
-  return buildPlan(input, accounts, conn?.torroBuyerId ?? null, landings.map((l) => l.url));
+  const [conn, personal] = await Promise.all([getConnection(me.id).catch(() => null), personalDsa(me.id).catch(() => null)]);
+  const ask = needCabinetDsa(input.campaigns ?? [], [...accounts.keys()], input.eu, input.euByAccount, personal);
+  const cabinet = ask.length ? await cabinetDsa(me.id, ask) : {};
+  return buildPlan(input, accounts, conn?.torroBuyerId ?? null, landings.map((l) => l.url), { personal, cabinet });
 }
 
 async function lease(id: string): Promise<Job | null> {
@@ -83,7 +90,7 @@ async function runJob(id: string, blocked: Record<string, string>, budgetMs: num
     if (await advance(job, Date.now() + budgetMs)) patch.status = "created";
     st.retries = 0;
   } catch (e) {
-    const msg = (e instanceof Error ? e.message : String(e)).slice(0, 1000);
+    const msg = (e instanceof Error ? e.message : String(e)).slice(0, 2000);
     // Временный сбой Meta: до 3 раз подряд — продолжит крон через минуту (у Артёма 10/20/40 с).
     if (e instanceof MetaError && e.transient && (st.retries ?? 0) < 3) {
       st.retries = (st.retries ?? 0) + 1;
@@ -117,14 +124,27 @@ export async function runOpenJobs(budgetMs: number): Promise<number> {
 }
 
 // Продолжить упавший залив с места, где он встал (Decision 130: кончился лимит приложения — сменили ключ): что уже
-// создано, записано в state, следующий проход крона идёт дальше, как после временного сбоя.
-export async function resumeJob(userId: string, id: string): Promise<void> {
-  const { data } = await db().from("autoupload_jobs").select("state").eq("id", id).eq("user_id", userId).eq("status", "failed").maybeSingle();
+// создано, записано в state, следующий проход крона идёт дальше, как после временного сбоя. eu — вериф и DSA взамен тех, с которыми
+// Meta отказала (Decision 145): только кампаниям ЕС, где создано ещё не всё, — у созданных адсетов ничего не меняем.
+// Прежняя ошибка остаётся в state.errors: после продолжения видно, почему вставал.
+export async function resumeJob(userId: string, id: string, eu?: { general?: EuInput; byAccount?: Record<string, EuInput> }): Promise<number> {
+  const { data } = await db().from("autoupload_jobs").select("plan, state, error").eq("id", id).eq("user_id", userId).eq("status", "failed").maybeSingle();
   if (!data) throw new Error("Залив не найден или не в статусе «Ошибка»");
-  const state = data.state ? { ...(data.state as Record<string, unknown>), retries: 0 } : null;
-  const { error } = await db().from("autoupload_jobs").update({ status: "creating", error: null, stage: "Продолжаю", state, lease_until: null, updated_at: new Date().toISOString() })
-    .eq("id", id).eq("user_id", userId).eq("status", "failed");
+  const plan = data.plan as Plan, st = data.state as JobState | null;
+  const byAcc = Object.fromEntries(Object.entries(eu?.byAccount ?? {}).map(([k, v]) => [k.trim().replace(/^act_/, ""), v]));
+  let changed = 0;
+  plan.campaigns.forEach((c, ci) => {
+    const own = byAcc[c.accountId];
+    if (!c.eu || (!eu?.general && !own) || c.adsets.every((_, ai) => st?.created[ci]?.adsets[ai]?.id)) return;
+    c.eu = patchEu(c.eu, eu?.general, own);
+    changed++;
+  });
+  const state = st ? { ...st, retries: 0, euStop: undefined, errors: [...(st.errors ?? []), data.error as string | null].filter((x): x is string => !!x).slice(-5) } : null;
+  const { error } = await db().from("autoupload_jobs").update({
+    status: "creating", error: null, stage: "Продолжаю", state, lease_until: null, updated_at: new Date().toISOString(), ...(changed ? { plan } : {}),
+  }).eq("id", id).eq("user_id", userId).eq("status", "failed");
   if (error) throw new Error(error.message);
+  return changed;
 }
 
 // null — залив как раз идёт: проход увидит отмену на ближайшем шаге, остановится и удалит созданное сам.
@@ -155,11 +175,16 @@ export async function listJobs(userId: string) {
   const nameOf = new Map((people ?? []).map((p) => [p.id as string, (p.name as string | null) || (p.email as string)]));
   return (data ?? []).map((j) => {
     const plan = j.plan as Plan;
-    const created = ((j.state as { created?: { id?: string; adsets?: { ads?: { id?: string }[] }[] }[] } | null)?.created ?? []);
+    const st = j.state as JobState | null, created = st?.created ?? [];
+    // Адсеты ЕС: что отправили → что Meta сохранила (лишняя SPAIN_FINSERV — не расхождение, её дописывает Meta).
+    const eu = plan.campaigns.flatMap((c, ci) => c.eu ? c.adsets.flatMap((a, ai) => {
+      const s = created[ci]?.adsets[ai]?.eu;
+      return s ? [{ campaign: c.name, adset: a.name, sent: s.sent, saved: s.saved, same: euMatch(s.sent, s.saved) }] : [];
+    }) : []);
     return {
       id: j.id as string, status: j.status as string, stage: j.stage as string | null, error: j.error as string | null,
       createdAt: j.created_at as string, summary: plan.summary, names: plan.campaigns.map((c) => c.name),
-      by: nameOf.get(j.actor_id as string) ?? null,
+      by: nameOf.get(j.actor_id as string) ?? null, eu, pastErrors: st?.errors ?? [],
       done: {
         campaigns: created.filter((c) => c.id).length,
         ads: created.reduce((s, c) => s + (c.adsets ?? []).reduce((t, a) => t + (a.ads ?? []).filter((x) => x.id).length, 0), 0),

@@ -46,7 +46,8 @@ export interface DraftForm {
   accountIds: string[]; pixelId: string; pageId: string; date: string; campaignNumber: number; budget: string;
   oneToOne: boolean; abo: boolean; paused: boolean; campaigns: SetForm[]; adsets: SharedAdset[]; omitted: string[];
   overrides: Record<string, ChildOverride>; text: PlanInput["text"];
-  eu?: EuInput;               // Испания (ЕС): рекламодатель, плательщик, подтверждённый рекламодатель; нет — по умолчанию
+  eu?: EuInput;               // ЕС (Испания, Германия): DSA и вериф для кабинетов без своих значений; нет — без верифа, DSA личный или кабинета
+  euByAccount?: Record<string, EuInput>; // ЕС по кабинету (Decision 145)
 }
 
 // Форма → вход плана, как «Проверить сборку» на странице: кабинеты — только живые (alive), строки — rowsFor,
@@ -55,7 +56,7 @@ export function draftInput(f: DraftForm, alive: Set<string>, landings: Landing[]
   const withLanding = (r: CampaignRow): CampaignRow => ({ ...r, landingUrl: r.landingUrl || landingChoices(landings, r.geo, r.actor)[0]?.url || "" });
   return {
     accountIds: f.accountIds.filter((id) => alive.has(id)), pixelId: f.pixelId, pageId: f.pageId, date: f.date, campaignNumber: f.campaignNumber,
-    dailyBudgetUsd: f.budget, oneToOne: !!f.oneToOne, abo: !!f.abo, paused: !!f.paused, adsets: f.adsets, text: f.text, eu: f.eu,
+    dailyBudgetUsd: f.budget, oneToOne: !!f.oneToOne, abo: !!f.abo, paused: !!f.paused, adsets: f.adsets, text: f.text, eu: f.eu, euByAccount: f.euByAccount,
     campaigns: rowsFor(!!f.oneToOne, f.campaigns, f.adsets, new Set(f.omitted ?? []), f.overrides ?? {}).map(withLanding),
   };
 }

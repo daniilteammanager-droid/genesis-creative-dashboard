@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { buildPlan } from "@/lib/autoupload/plan";
 import { draftInput, type DraftForm } from "@/lib/autoupload/sets";
 import type { Landing } from "@/lib/autoupload/options";
-import { draftByName, formOf, planPrint, planView, repeatOf, setChildren, REPEAT_MS } from "./autoupload";
+import { draftByName, euArgs, euLine, formOf, planPrint, planView, repeatOf, setChildren, REPEAT_MS } from "./autoupload";
 
 const c1 = { key: "b1/vid-storytell-t31-v1-b1-es-ar.mp4", code: "vid-storytell-t31-v1-b1-es-ar", kind: "video" as const };
 const form: DraftForm = {
@@ -41,7 +41,19 @@ assert.notEqual(planPrint(buildPlan({ ...input, accountIds: ["111"] }, accounts,
 assert.notEqual(planPrint(buildPlan({ ...input, campaigns: [{ ...input.campaigns[0], startAtByAccount: { "111": "09:00" } }] }, accounts, 9567)), id, "время старта");
 const esp = { ...input, campaigns: [{ ...input.campaigns[0], geo: "ESP" }] };
 assert.notEqual(planPrint(buildPlan({ ...esp, eu: { identity: "555" } }, accounts, 9567)), planPrint(buildPlan(esp, accounts, 9567)), "подтверждённый рекламодатель Испании");
-assert.equal(planView(buildPlan(esp, accounts, 9567)).campaigns[0].eu?.verified_advertiser_id, "1119054194334634");
+assert.notEqual(planPrint(buildPlan({ ...esp, euByAccount: { "111": { identity: "555" } } }, accounts, 9567)), planPrint(buildPlan(esp, accounts, 9567)), "вериф кабинета");
+// Без верифа и DSA — так и показываем, ничего не подставляем; DSA с источником.
+assert.deepEqual(planView(buildPlan(esp, accounts, 9567)).campaigns[0].eu, {
+  verified_advertiser_id: "без верифа", dsa_beneficiary: "нет — Meta откажет (подкод 3858081)", dsa_payor: "нет — Meta откажет (подкод 3858079)",
+  dsa_source: { beneficiary: undefined, payor: undefined }, categories: undefined,
+});
+assert.deepEqual(planView(buildPlan(esp, accounts, 9567, undefined, { personal: { beneficiary: "Roman B.", payor: "Roman B." } })).campaigns[0].eu?.dsa_source, { beneficiary: "личное", payor: "личное" });
+// Вериф и DSA из аргументов коннектора: общие и по кабинету, act_ снимается, мусор в ID — отказ сразу.
+assert.deepEqual(euArgs({ verified_advertiser_id: "none", dsa_beneficiary: " Roman B. ", eu_by_account: { act_111: { verified_advertiser_id: "555" }, "222": {} } }),
+  { general: { identity: "none", beneficiary: "Roman B." }, byAccount: { "111": { identity: "555" } } });
+assert.deepEqual(euArgs({}), { general: undefined, byAccount: undefined });
+assert.throws(() => euArgs({ eu_by_account: { "111": { verified_advertiser_id: "HA HONG" } } }), /из цифр или none/);
+assert.equal(euLine({ dsa_beneficiary: "Roman B.", dsa_payor: "Roman B.", verif: null, categories: [] }), "DSA Roman B. / Roman B. · без верифа");
 
 // Повтор того же залива за 30 минут — отказ; через 30 минут, отменённый или другой — можно.
 const now = Date.parse("2026-11-27T12:00:00Z");

@@ -5,6 +5,8 @@ import { toMinor, usdRate } from "@/lib/fx";
 import { mskDay } from "@/lib/day";
 import { originalKey, publicUrl, sameVideoFiles } from "@/lib/uniq/source";
 import { codeBase, zonedToUtc, type Plan, type PlanCampaign } from "./plan";
+import { euFields, euRefused, euSeen, type EuSeen } from "./eu";
+import { rememberVerif, savedVerifs, verifsInAdsets } from "./euStore";
 
 // Автозалив (Decision 081, 087): собранный план → кампании, адсеты и объявления в Meta.
 // Шаги — как у Артёма (meta-launch.cjs): кампания OUTCOME_LEADS (CBO, или ABO — бюджет на адсетах), адсет на
@@ -33,7 +35,8 @@ type Media = { type: "video" | "image"; id: string; imageUrl?: string; ready: bo
 // Перед повтором ищем его по имени у родителя (как createChildWithRetry у Артёма). deleted — удалена отменой.
 type Tried = number | boolean;
 interface AdState { id?: string; creativeId?: string; tried?: Tried }
-interface AdsetState { id?: string; ads: AdState[]; tried?: Tried }
+// eu — гео ЕС: что отправили и что Meta сохранила в адсете (прочитано после создания; null — не прочиталось).
+interface AdsetState { id?: string; ads: AdState[]; tried?: Tried; eu?: { sent: EuSeen; saved: EuSeen | null } }
 interface CampaignState { id?: string; adsets: AdsetState[]; tried?: Tried; deleted?: boolean }
 export interface JobState {
   created: CampaignState[];
@@ -43,6 +46,10 @@ export interface JobState {
   retries?: number;                 // подряд временных сбоев Meta
   listed?: Record<string, boolean>; // кабинеты, чьи видео уже просмотрены
   blocked?: Record<string, string>; // кабинет → до какого времени не трогаем: кончился лимит запросов к нему
+  // «кабинет|гео» → Meta не создала адсет ЕС (нет верифа, DSA или неверный ID): новые кампании этого гео в кабинете не создаём,
+  // остальное заливается; в конце — «Ошибка», resume_autoupload с верифом или DSA продолжает с этого места (Decision 145).
+  euStop?: Record<string, { campaign: string; why: string; meta: string }>;
+  errors?: string[];                // ошибки, после которых залив продолжили (resumeJob), последние 5
 }
 export interface Job {
   id: string; user_id: string; plan: Plan; status: string; state: JobState | null;
@@ -51,7 +58,7 @@ export interface Job {
 
 // Временный сбой Meta (is_transient, коды 1, 2) — задание не падает, продолжит следующий проход.
 // Таймаут и обрыв сети — тоже временные: объект мог создаться, перед повтором его ищут по имени.
-export class MetaError extends Error { constructor(msg: string, public transient = false, public accountLimit = false) { super(msg); } }
+export class MetaError extends Error { constructor(msg: string, public transient = false, public accountLimit = false, public code?: number, public subcode?: number) { super(msg); } }
 async function call(url: string, init: RequestInit, ms: number): Promise<Response> {
   try {
     return await fetch(url, { ...init, signal: AbortSignal.timeout(ms) });
@@ -75,7 +82,7 @@ async function graphForm<T>(token: string, path: string, form: FormData): Promis
   return answer<T>(await call(`${GRAPH}/${path}`, { method: "POST", body: form }, 120_000));
 }
 async function answer<T>(res: Response): Promise<T> {
-  const j = (await res.json().catch(() => ({}))) as T & { error?: { message?: string; error_user_msg?: string; code?: number; is_transient?: boolean } };
+  const j = (await res.json().catch(() => ({}))) as T & { error?: { message?: string; error_user_msg?: string; code?: number; error_subcode?: number; is_transient?: boolean } };
   if (!res.ok || j.error) {
     const code = Number(j.error?.code);
     const transient = Boolean(j.error?.is_transient) || [1, 2].includes(code) || res.status >= 500;
@@ -83,7 +90,9 @@ async function answer<T>(res: Response): Promise<T> {
     // (Артём, 28.11.2026), помогает только подождать — залив ждёт сам (advance).
     const accountLimit = code >= 80000 && code <= 80014;
     const limit = accountLimit ? "лимит запросов к кабинету" : [4, 17, 32, 613].includes(code) ? "лимит запросов приложения" : "";
-    throw new MetaError(`Meta${limit ? ` (${limit}, код ${code})` : ""}: ${j.error?.error_user_msg || j.error?.message || `HTTP ${res.status}`}`, transient, accountLimit);
+    const sub = Number(j.error?.error_subcode) || undefined;
+    throw new MetaError(`Meta${limit ? ` (${limit}, код ${code})` : ""}: ${j.error?.error_user_msg || j.error?.message || `HTTP ${res.status}`}${sub ? ` (подкод ${sub})` : ""}`,
+      transient, accountLimit, code || undefined, sub);
   }
   return j;
 }
@@ -252,16 +261,6 @@ export function campaignBudget(budgetUsd: number | null, bidStrategy: string, ra
     : { is_adset_budget_sharing_enabled: false };
 }
 
-// ЕС (DSA): рекламодатель и плательщик; Испания — ещё подтверждённый рекламодатель с категорией (10.12.2026), ключи — как в
-// эталонном адсете. План до 10.12.2026 — dsa строкой, без подтверждённого.
-export function euFields(c: Pick<PlanCampaign, "eu" | "dsa">) {
-  if (c.eu) return {
-    dsa_beneficiary: c.eu.beneficiary, dsa_payor: c.eu.payor, regional_regulated_categories: c.eu.categories,
-    regional_regulation_identities: { universal_beneficiary: c.eu.identity, universal_payer: c.eu.identity },
-  };
-  return c.dsa ? { dsa_beneficiary: c.dsa, dsa_payor: c.dsa } : {};
-}
-
 // Уже созданный объект с этим именем у родителя — после оборванного запроса. Только наш: создан не раньше первой попытки (минута
 // запаса на часы) и ещё не записан за соседом — иначе подобрали бы тёзку из прошлого залива или второе такое же объявление.
 async function adopt(token: string, edge: string, name: string, tried: Tried, siblings: ({ id?: string } | null)[]): Promise<string | undefined> {
@@ -322,16 +321,40 @@ export async function advance(job: Job, deadline: number): Promise<boolean> {
   // Все кабинеты живы — до создания первой кампании.
   for (const id of todo) await unlessLimited(id, () => checkAccount(token, plan, state, id));
   for (const id of todo) if (!(await unlessLimited(id, () => fillAccount(token, plan, state, id, deadline, stage)))) return false;
-  const left = accountsLeft(plan, state);
-  if (left.length) {
+  const left = accountsLeft(plan, state), waits = left.filter((id) => isBlocked(state.blocked, id));
+  if (waits.length) {
     const at = (id: string) => new Date(state.blocked![id]).toLocaleTimeString("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit" });
     const cab = (id: string) => plan.campaigns.find((c) => c.accountId === id)!.cab;
-    await stage(`Лимит запросов к кабинету: ${left.map((id) => `${cab(id)} — продолжу сам после ${at(id)} МСК`).join(", ")}`);
+    await stage(`Лимит запросов к кабинету: ${waits.map((id) => `${cab(id)} — продолжу сам после ${at(id)} МСК`).join(", ")}`);
     return false;
   }
+  await rememberUsed(job.user_id, plan, state);
+  if (left.length) throw new Error(await euStopText(token, job.user_id, plan, state));
   state.retries = 0;
   await save(job.id, { state, stage: plan.paused ? "Создано на паузе" : "Создано и запущено" });
   return true;
+}
+
+// ID верифа, с которыми Meta создала адсеты, — в сохранённые баера (подпись не трогаем). Не записалось — не беда.
+async function rememberUsed(userId: string, plan: Plan, state: JobState) {
+  const used = new Set(plan.campaigns.flatMap((c, ci) => c.eu?.identity && state.created[ci]?.adsets.some((a) => a.id) ? [c.eu.identity] : []));
+  for (const id of used) await rememberVerif(userId, id).catch(() => undefined);
+}
+
+// Что сказать баеру, когда Meta не создала адсеты ЕС: кабинет, гео, кампания, слова Meta, ID в адсетах кабинета и сохранённые.
+async function euStopText(token: string, userId: string, plan: Plan, state: JobState): Promise<string> {
+  const stops = Object.entries(state.euStop ?? {});
+  if (!stops.length) return "Залив встал, а причина не записана — продолжи resume_autoupload";
+  const saved = await savedVerifs(userId).catch(() => []);
+  const lines = await Promise.all(stops.map(async ([key, st]) => {
+    const [acc, geo] = key.split("|");
+    const found = (await verifsInAdsets(token, acc)).found.slice(0, 5).map((f) => f.id);
+    const cab = plan.campaigns.find((c) => c.accountId === acc)?.cab ?? acc;
+    return `${cab} (${acc}) · ${geo}: кампания ${st.campaign} — Meta отказала, ${st.why}. ${st.meta}. ID верифа в адсетах кабинета: ${found.join(", ") || "нет"}`;
+  }));
+  const savedText = saved.map((v) => `${v.id}${v.label ? ` «${v.label}»` : ""}`).join(", ") || "нет";
+  return `Адсеты ЕС не созданы, новые кампании этого гео в кабинете не создавались, созданное не тронуто, остальное залито. ${lines.join(". ")}. `
+    + `Сохранённые ID: ${savedText}. Продолжить: resume_autoupload с verified_advertiser_id (или eu_by_account по кабинету), DSA — dsa_beneficiary / dsa_payor.`;
 }
 
 // Кабинет жив, пиксель в нём есть; валюта и часовой пояс — для бюджета и времени запуска.
@@ -372,6 +395,9 @@ async function fillAccount(token: string, plan: Plan, state: JobState, accountId
     const c = plan.campaigns[ci], acc = state.accounts[c.accountId];
     if (c.accountId !== accountId) continue;
     const cs = state.created[ci];
+    // Meta отказала в адсете ЕС этого гео в кабинете — ни новых кампаний, ни адсетов в созданной, пока баер не даст вериф или DSA.
+    const stopKey = `${c.accountId}|${c.geo}`;
+    if (c.eu && state.euStop?.[stopKey]) continue;
     const rate = await usdRate(acc.currency, mskDay());
     // Bid cap — у Артёма стратегия на кампании и адсете, сумма — на адсете.
     const bidStrategy = c.bidCapUsd !== null ? "LOWEST_COST_WITH_BID_CAP" : "LOWEST_COST_WITHOUT_CAP";
@@ -407,7 +433,21 @@ async function fillAccount(token: string, plan: Plan, state: JobState, accountId
             ...euFields(c),
           };
           as.tried ??= Date.now(); await stage(`Создаю адсет ${a.name}`);
-          as.id = (await graph<{ id: string }>(token, `act_${c.accountId}/adsets`, body, "POST")).id;
+          try {
+            as.id = (await graph<{ id: string }>(token, `act_${c.accountId}/adsets`, body, "POST")).id;
+          } catch (e) {
+            const why = c.eu && e instanceof MetaError ? euRefused(e.code, e.subcode, Boolean(c.eu.identity)) : null;
+            if (!why) throw e;
+            as.tried = undefined;   // отказ — значит, не создан: после resume ищем не тёзку, а создаём
+            (state.euStop ??= {})[stopKey] = { campaign: c.name, why, meta: (e as Error).message };
+            await stage(`${c.cab} · ${c.geo}: Meta отказала в адсете (${why}) — остальное заливаю дальше`);
+            break;
+          }
+        }
+        if (c.eu && !as.eu) {
+          const sent = euSeen(euFields(c));
+          const got = await graph<Record<string, unknown>>(token, as.id!, { fields: "dsa_beneficiary,dsa_payor,regional_regulated_categories,regional_regulation_identities" }).catch(() => null);
+          as.eu = { sent, saved: got ? euSeen(got) : null };
         }
         await stage(`Создан адсет ${a.name}`, true);
       }

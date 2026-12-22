@@ -6,22 +6,19 @@
 //   объявление — код креатива, двухбуквенный хвост гео пересобран под страну кампании.
 // Ссылка — MVP-лендинг Torro с параметрами трекинга (b, pixel, {{campaign.id}} …); своя ссылка баера — как есть.
 // Чистые функции: Meta здесь не трогается (это launch.ts).
+import { euOf, type Dsa, type EuInput, type PlanEu } from "./eu";
 
-export const GEOS = ["ESP", "ARG", "MEX", "COL", "CHL", "PER", "PRY", "URY", "ECU", "PAN"] as const;
-export const COUNTRY_ISO: Record<string, string> = { ESP: "ES", ARG: "AR", MEX: "MX", COL: "CO", CHL: "CL", PER: "PE", PRY: "PY", URY: "UY", ECU: "EC", PAN: "PA" };
+// DEU — Германия (b1, 22.12.2026): гео ЕС, своей серии MVP нет — ссылку дают явно; автопауза её не судит (гео нет в NAME_GEO).
+export const GEOS = ["ESP", "ARG", "MEX", "COL", "CHL", "PER", "PRY", "URY", "ECU", "PAN", "DEU"] as const;
+export const COUNTRY_ISO: Record<string, string> = { ESP: "ES", ARG: "AR", MEX: "MX", COL: "CO", CHL: "CL", PER: "PE", PRY: "PY", URY: "UY", ECU: "EC", PAN: "PA", DEU: "DE" };
 export const FUNNEL_LANDERS: Record<string, string[]> = { TG: ["TGR", "MTG", "VSL1", "VSL2", "KAL1", "KAL2"], WA: ["ART1", "ART2", "ART3"] };
 export const MARKERS = ["NEW", "EXP", "MIX"];
 export const ACTORS = ["ROMAN", "RICKY"];
 export const TARGETS = ["BROAD", "INT", "RETARGET"];
 export const CTAS = ["LEARN_MORE", "SIGN_UP", "MESSAGE_PAGE"];
-// Для ЕС Meta требует рекламодателя и плательщика в адсете (DSA), а Испания с 10.12.2026 — ещё подтверждённого рекламодателя
-// (regional_regulation_identities) с категорией SPAIN_FINSERV: без него адсет не создаётся («Provide a verified advertiser…»).
-// Гео ЕС → категории. По умолчанию — как в эталоне 10.12.2026 (адсет ESP_BROAD_TEST1 кампании CAB2217_04.12_TG_EXP_ESP_MTG_ROMAN_4).
-export const EU_GEOS: Record<string, string[]> = { ESP: ["SPAIN_FINSERV", "VOLUNTARY_VERIFICATION"] };
-export const EU_DEFAULT = { beneficiary: "Guide Agadir", payor: "Guide Agadir", identity: "1119054194334634" };
-export const EU_DEFAULT_NAME = "HA HONG LUONG";
-export interface EuInput { beneficiary?: string; payor?: string; identity?: string }
-export interface PlanEu { beneficiary: string; payor: string; identity: string; categories: string[] }
+// Гео ЕС: DSA и вериф — eu.ts (Decision 145).
+export { EU_GEOS } from "./eu";
+export type { EuInput, PlanEu } from "./eu";
 
 // Подход — любой (motion, cartoon… — Артём 05.12.2026: новые подходы оставались с хвостом -es-es в Латаме).
 const CODE_RE = /^(vid|stat)-([a-z0-9]+)-t\d+-v\d+-b\d+-([a-z]{2})(?:-([a-z]{2})?)?$/i;
@@ -50,7 +47,8 @@ export interface PlanInput {
   oneToOne: boolean;
   abo?: boolean;              // бюджет на адсете, а не на кампании (нет — CBO, как у Артёма)
   paused: boolean;            // создать на паузе вместо ACTIVE (у Артёма всегда ACTIVE)
-  eu?: EuInput;               // рекламодатель, плательщик и подтверждённый рекламодатель для ЕС; пусто — EU_DEFAULT
+  eu?: EuInput;               // ЕС: DSA и вериф для кабинетов без своих значений (eu.ts)
+  euByAccount?: Record<string, EuInput>; // ЕС по кабинету: id кабинета → свои DSA и вериф
   campaigns: CampaignRow[];
   adsets: SharedAdset[];
   text: { primaryText?: string; headline?: string; description?: string; cta: string };
@@ -154,19 +152,12 @@ const positive = (v: unknown, msg: string) => {
   return Math.round(n * 1e6) / 1e6;
 };
 
-// Поля ЕС: пустое — по умолчанию. Meta принимает рекламодателя и плательщика до 512 знаков.
-export function euOf(v: EuInput | undefined, geo: string): PlanEu | null {
-  const categories = EU_GEOS[geo];
-  if (!categories) return null;
-  const beneficiary = clean(v?.beneficiary) || EU_DEFAULT.beneficiary, payor = clean(v?.payor) || EU_DEFAULT.payor;
-  const identity = clean(v?.identity) || EU_DEFAULT.identity;
-  if (beneficiary.length > 512 || payor.length > 512) throw new Error("Рекламодатель и плательщик для ЕС — до 512 знаков");
-  if (!/^\d+$/.test(identity)) throw new Error("Подтверждённый рекламодатель — ID из цифр");
-  return { beneficiary, payor, identity, categories };
-}
+// DSA, которого нет в сборке: личное баера и по умолчанию у кабинета в Meta (cabinet — по id кабинета). Собирает planFor (jobs.ts).
+export interface EuDefaults { personal?: Dsa | null; cabinet?: Record<string, Dsa> }
 
-export function buildPlan(input: PlanInput, accounts: Map<string, AccountInfo>, torroBuyerId: number | null, mvpUrls?: string[]): Plan {
+export function buildPlan(input: PlanInput, accounts: Map<string, AccountInfo>, torroBuyerId: number | null, mvpUrls?: string[], euDefaults?: EuDefaults): Plan {
   const mvp = mvpUrls ? new Set(mvpUrls.map(urlKey)) : null;
+  const euBy: Record<string, EuInput> = Object.fromEntries(Object.entries(input.euByAccount ?? {}).map(([k, v]) => [clean(k).replace(/^act_/, ""), v]));
   const ids = [...new Set(input.accountIds.map((x) => clean(x).replace(/^act_/, "")).filter((x) => /^\d+$/.test(x)))];
   if (!ids.length) throw new Error("Выбери хотя бы один кабинет");
   const pixelId = clean(input.pixelId);
@@ -191,10 +182,10 @@ export function buildPlan(input: PlanInput, accounts: Map<string, AccountInfo>, 
     const where = `Кампания ${ri + 1}`;
     const geo = clean(row.geo).toUpperCase(), actor = clean(row.actor).toUpperCase(), funnel = clean(row.funnel).toUpperCase();
     const marker = clean(row.marker).toUpperCase(), lander = clean(row.lander).toUpperCase();
-    if (!COUNTRY_ISO[geo]) throw new Error(`${where}: выбери конкретное GEO`);
+    if (!COUNTRY_ISO[geo]) throw new Error(geo ? `${where}: GEO ${geo} нет — можно ${GEOS.join(", ")}` : `${where}: выбери конкретное GEO`);
     if (!FUNNEL_LANDERS[funnel]?.includes(lander)) throw new Error(`${where}: проверь воронку и лендинг`);
     if (!MARKERS.includes(marker) || !ACTORS.includes(actor)) throw new Error(`${where}: проверь маркер и лицо`);
-    if (!clean(row.landingUrl)) throw new Error(`${where}: выбери ссылку MVP`);
+    if (!clean(row.landingUrl)) throw new Error(geo === "DEU" ? `${where}: для DEU ссылку укажи сам (landingUrl) — своей серии MVP у Германии нет` : `${where}: выбери ссылку MVP`);
     const pageId = clean(row.pageId) || clean(input.pageId);
     if (!/^\d+$/.test(pageId)) throw new Error(`${where}: выбери Facebook Page`);
     const budget = input.abo ? null : positive(clean(row.budgetUsd) || input.dailyBudgetUsd, `Бюджет кампании ${ri + 1}: укажи сумму больше нуля`);
@@ -242,7 +233,7 @@ export function buildPlan(input: PlanInput, accounts: Map<string, AccountInfo>, 
         name: tpl ? fillName(tpl, tokens, where) : `${cab}_${date}_${funnel}_${marker}_${geo}_${lander}_${actor}_${n}`,
         landingUrl: adUrl(row.landingUrl, mvp, torroBuyerId, pixelId), budgetUsd: budget, bidCapUsd: bidCap,
         startLocal: `${clean(input.date)}T${time}`,
-        eu: euOf(input.eu, geo), adsets,
+        eu: euOf(input.eu, euBy[accountId], geo, euDefaults?.personal, euDefaults?.cabinet?.[accountId]), adsets,
       });
     }
   });

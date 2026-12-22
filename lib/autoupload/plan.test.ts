@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { buildPlan, cabCode, codeForGeo, trackedUrl, zonedToUtc, type PlanInput } from "./plan";
 import { childKey, rowsFor } from "./sets";
+import { landingChoices } from "./landings";
+import { euFields, euMatch, euRefused, euSeen, euVerdict, needCabinetDsa, patchEu } from "./eu";
 
 assert.equal(cabCode({ id: "1094001613550695", name: "CAB0695 Артём" }), "CAB0695");
 assert.equal(cabCode({ id: "1094001613557777", name: "без кода" }), "CAB7777");
@@ -80,11 +82,62 @@ assert.ok(linkOf("https://academiabaques.com/sq3mgKyY").startsWith("https://acad
 assert.ok(linkOf("https://l.example/a").startsWith("https://l.example/a?b=5183&pixel=9&"));
 assert.throws(() => linkOf("http://academiabaques.com/l?x=1"), /https/);
 assert.ok(p.campaigns[0].landingUrl.includes("b=9567&pixel=9"), "без списка MVP — трекинг у всех, как было");
-// ЕС (10.12.2026): у ESP — DSA и подтверждённый рекламодатель, пустое — как в эталоне; у Латама — ничего.
-const espOf = (eu?: PlanInput["eu"]) => buildPlan({ ...input, eu, accountIds: ["111"], campaigns: [{ ...row, geo: "ESP" }] }, accounts, 9567).campaigns[0].eu;
-assert.deepEqual(espOf(), { beneficiary: "Guide Agadir", payor: "Guide Agadir", identity: "1119054194334634", categories: ["SPAIN_FINSERV", "VOLUNTARY_VERIFICATION"] });
-assert.deepEqual(espOf({ beneficiary: " Roman B. ", payor: "", identity: "555" }), { beneficiary: "Roman B.", payor: "Guide Agadir", identity: "555", categories: ["SPAIN_FINSERV", "VOLUNTARY_VERIFICATION"] });
-assert.throws(() => espOf({ identity: "HA HONG" }), /из цифр/);
+// ЕС (Decision 145, ТЗ b1 22.12.2026): вериф — только если дали ID, DSA — всегда: сборка (кабинет → общее) → личное → кабинет.
+const two = { ...input, accountIds: ["111", "222"], campaigns: [{ ...row, geo: "ESP" }] };
+const euOfPlan = (inp: PlanInput, defaults?: Parameters<typeof buildPlan>[4]) =>
+  Object.fromEntries(buildPlan(inp, accounts, 9567, undefined, defaults).campaigns.map((c) => [`${c.accountId}|${c.geo}`, c.eu]));
+// Нет ничего — ни верифа, ни выдуманного DSA: пусто, preview предупредит, Meta скажет сама.
+assert.deepEqual(euOfPlan(two)["111|ESP"], { beneficiary: "", payor: "", identity: null, categories: [], from: { beneficiary: null, payor: null } });
+// (1) Два кабинета: у одного свой ID, у другого none; у общего — третий ID и DSA.
+const per = euOfPlan({ ...two, eu: { identity: "777", beneficiary: "Roman B." }, euByAccount: { act_111: { identity: "555" }, "222": { identity: "none", payor: "Pay Co" } } });
+assert.deepEqual(per["111|ESP"], { beneficiary: "Roman B.", payor: "", identity: "555", categories: ["VOLUNTARY_VERIFICATION"], from: { beneficiary: "build", payor: null } });
+assert.deepEqual(per["222|ESP"], { beneficiary: "Roman B.", payor: "Pay Co", identity: null, categories: [], from: { beneficiary: "build", payor: "build" } });
+// (4, 5) Личный DSA у каждого баера свой, кабинета — последним; источник виден.
+const mine = euOfPlan(two, { personal: { beneficiary: "Roman B.", payor: "Roman B." }, cabinet: { "111": { beneficiary: "Cab", payor: "Cab" } } });
+assert.deepEqual([mine["111|ESP"]?.beneficiary, mine["111|ESP"]?.from], ["Roman B.", { beneficiary: "personal", payor: "personal" }]);
+const theirs = euOfPlan(two, { personal: { beneficiary: "Other Buyer" }, cabinet: { "111": { beneficiary: "Cab", payor: "Cab Pay" } } });
+assert.deepEqual([theirs["111|ESP"]?.beneficiary, theirs["111|ESP"]?.payor, theirs["111|ESP"]?.from], ["Other Buyer", "Cab Pay", { beneficiary: "personal", payor: "cabinet" }]);
+assert.equal(theirs["222|ESP"]?.payor, "", "у 222 дефолта кабинета нет");
+assert.throws(() => euOfPlan({ ...two, eu: { identity: "HA HONG" } }), /из цифр или none/);
+// (9) Мексика в той же сборке — без ЕС; неверный ID у не-ЕС не проверяется.
 assert.equal(p.campaigns[0].eu, null);
 assert.equal(buildPlan({ ...input, eu: { identity: "x" } }, accounts, 9567).campaigns[0].eu, null, "не ЕС — поля ЕС не проверяются");
+// (10) Германия: ЕС с верифом и без, хвост объявления -de, язык как есть; ссылку — только явно.
+const deu = buildPlan({ ...input, accountIds: ["111"], campaigns: [{ ...row, geo: "DEU" }], adsets: [{ id: "a1", target: "BROAD", creatives: [{ ...c1, code: "vid-edit-t121-v1-b1-en-es" }] }] }, accounts, 9567).campaigns[0];
+assert.deepEqual([deu.adsets[0].country, deu.adsets[0].ads[0].name, deu.eu?.identity], ["DE", "vid-edit-t121-v1-b1-en-de", null]);
+assert.equal(euOfPlan({ ...two, campaigns: [{ ...row, geo: "DEU" }], eu: { identity: "555" } })["111|DEU"]?.identity, "555");
+assert.throws(() => buildPlan({ ...input, campaigns: [{ ...row, geo: "DEU", landingUrl: "" }] }, accounts, 9567), /для DEU ссылку укажи сам/);
+assert.throws(() => buildPlan({ ...input, campaigns: [{ ...row, geo: "FRA" }] }, accounts, 9567), /GEO FRA нет — можно ESP.*DEU/);
+assert.deepEqual(landingChoices([{ id: 1, name: "x", url: "u", series: "latam" }], "DEU", "ROMAN"), []);
+
+// Поля адсета: без верифа — только DSA, ключей верифа нет; с верифом — без SPAIN_FINSERV; старые планы — как были.
+assert.deepEqual(euFields({ eu: per["222|ESP"] }), { dsa_beneficiary: "Roman B.", dsa_payor: "Pay Co" });
+assert.deepEqual(euFields({ eu: per["111|ESP"] }), {
+  dsa_beneficiary: "Roman B.", regional_regulated_categories: ["VOLUNTARY_VERIFICATION"],
+  regional_regulation_identities: { universal_beneficiary: "555", universal_payer: "555" },
+});
+const old = { beneficiary: "Guide Agadir", payor: "Guide Agadir", identity: "1119054194334634", categories: ["SPAIN_FINSERV", "VOLUNTARY_VERIFICATION"] };
+assert.deepEqual(euFields({ eu: old }).regional_regulated_categories, ["SPAIN_FINSERV", "VOLUNTARY_VERIFICATION"]);
+assert.deepEqual(euFields({ dsa: "Roman B." }), { dsa_beneficiary: "Roman B.", dsa_payor: "Roman B." });
+assert.deepEqual(euFields({ eu: null, dsa: null }), {});
+// Отказ Meta, который чинится верифом или DSA; код 100 без подкода — неверный ID, только если вериф передан.
+assert.equal(euRefused(100, 3858634, false), "нужен вериф");
+assert.equal(euRefused(100, 3858081, true), "нет рекламодателя DSA");
+assert.equal(euRefused(100, undefined, true), "возможно, неверный ID верифа");
+assert.equal(euRefused(100, undefined, false), null);
+assert.equal(euRefused(100, 1885742, true), null);
+assert.equal(euVerdict({ code: 100, message: "Invalid parameter" }, true).text, "Meta отказала: возможно, неверный ID верифа. Invalid parameter");
+assert.equal(euVerdict({ code: 100, subcode: 1487079, message: "нет кампании" }, false).meta, "unchecked");
+assert.equal(euVerdict(null, false).meta, "passes");
+// Продолжение залива: новый ID — поверх, none — снять вериф, DSA — только переданное.
+assert.deepEqual(patchEu(old, { identity: "555" }), { ...old, identity: "555", categories: ["VOLUNTARY_VERIFICATION"], from: { beneficiary: null, payor: null } });
+assert.deepEqual(patchEu(old, undefined, { identity: "none", payor: "Roman B." }), { ...old, payor: "Roman B.", identity: null, categories: [], from: { beneficiary: null, payor: "build" } });
+assert.deepEqual(needCabinetDsa([{ geo: "ESP" }], ["111", "222"], { beneficiary: "B" }, { "222": { payor: "P" } }, null), ["111"]);
+assert.deepEqual(needCabinetDsa([{ geo: "ESP" }], ["111"], undefined, undefined, { beneficiary: "B", payor: "P" }), []);
+assert.deepEqual(needCabinetDsa([{ geo: "MEX" }], ["111"], undefined, undefined, null), []);
+// (12) «отправили → сохранилось»: лишняя SPAIN_FINSERV от Meta — не расхождение, другой ID — расхождение.
+const sent = euSeen(euFields({ eu: per["111|ESP"] }));
+assert.equal(euMatch(sent, euSeen({ dsa_beneficiary: "Roman B.", regional_regulated_categories: ["SPAIN_FINSERV", "VOLUNTARY_VERIFICATION"], regional_regulation_identities: { universal_beneficiary: "555", universal_payer: "555" } })), true);
+assert.equal(euMatch(sent, euSeen({ dsa_beneficiary: "Roman B.", regional_regulated_categories: ["VOLUNTARY_VERIFICATION"], regional_regulation_identities: { universal_beneficiary: "556" } })), false);
+assert.equal(euMatch(sent, null), false);
 console.log("autoupload plan: ok");
