@@ -125,6 +125,53 @@ const toCrm = (c: CrmRow): Crm => ({
 const METRICS = "clicks, subscribers, dialogs, dep_count, dep_sum, redep_count, redep_sum";
 const QUAL_COLS = "qual_a, qual_b, qual_c, qual_d, qual_e";
 
+// Кампания без расхода в периоде: цифр Meta нет, страна и лицо — из имени.
+function campaignRow(id: string, name: string, crm: Crm, accountId?: string): TreeNode {
+  const p = parseName(name);
+  return {
+    id, name, level: "campaign", spend: 0, clicks: 0, impressions: 0, linkClicks: null, results: null, reach: null, ...crm,
+    children: [], accountId, face: p.face ?? faceInName(name), countries: p.geo && p.geo !== "LATAM" ? [p.geo] : [],
+  };
+}
+
+async function cabinetsOf(accounts: string[]): Promise<ReportTreeResult["cabinets"]> {
+  const states = new Map<string, { name: string | null; status: string | null; last_status: string | null }>();
+  const owners = new Map<string, string | null>();
+  const db = warehouse();
+  for (let i = 0; i < accounts.length; i += 300) {
+    const part = accounts.slice(i, i + 300);
+    const [{ data: st }, { data: own }] = await Promise.all([
+      db.from("wh_cabinet_states").select("account_id, name, status, last_status").in("account_id", part),
+      db.from("wh_account_owners").select("account_id, account_name").in("account_id", part),
+    ]);
+    for (const c of st ?? []) states.set(c.account_id as string, c);
+    for (const c of own ?? []) owners.set(c.account_id as string, c.account_name as string | null);
+  }
+  return accounts.map((id) => {
+    const st = states.get(id);
+    return { accountId: id, name: st?.name || owners.get(id) || `act_${id}`, status: st?.status ?? null, lastStatus: st?.last_status ?? null };
+  });
+}
+
+// Кампании, которых в дереве периода нет: ни расхода, ни Torro (Артём, 09.12.2026: 216 кампаний без показов — коннектор их не видел, и
+// поставить их на паузу было нечем). Из склада объектов: id и статус — раз в час; удалённые из кабинета не берём. Новые — первыми.
+export async function idleCampaigns(
+  me: Profile, buyerFilter: string | undefined, seen: Set<string>, pick: { status?: string; account?: (id: string) => boolean },
+): Promise<{ nodes: TreeNode[]; cabinets: ReportTreeResult["cabinets"] }> {
+  const db = warehouse();
+  const { accountIds } = await resolveScope(db, me, buyerFilter);
+  type Ent = { entity_id: string; name: string | null; account_id: string; effective_status: string | null };
+  const ents = accountIds?.length === 0 ? [] : await selectAll<Ent>((from, to) => {
+    let q = db.from("wh_entities").select("entity_id, name, account_id, effective_status").eq("level", "campaign").eq("missing", false);
+    if (accountIds) q = q.in("account_id", pick.account ? accountIds.filter(pick.account) : accountIds);
+    if (pick.status) q = q.ilike("effective_status", pick.status);
+    return q.order("created_time", { ascending: false, nullsFirst: false }).order("entity_id").range(from, to);
+  });
+  const nodes = ents.filter((e) => !seen.has(e.entity_id) && (!pick.account || pick.account(e.account_id)))
+    .map((e) => ({ ...campaignRow(e.entity_id, e.name ?? e.entity_id, NO_CRM(), e.account_id), lastStatus: e.effective_status }));
+  return { nodes, cabinets: await cabinetsOf([...new Set(nodes.map((n) => n.accountId!))]) };
+}
+
 export async function loadReportTree(
   me: Profile,
   since: string,
@@ -314,13 +361,6 @@ export async function loadReportTree(
   const past = await pastCampaigns(db, scope, [...new Set([...orphan.keys()].map((k) => k.slice(k.indexOf("|") + 1)))]);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const torroOnly = new Map<string, Crm>();   // имя → Torro без кабинета
-  const campaignRow = (id: string, name: string, crm: Crm, accountId?: string): TreeNode => {
-    const p = parseName(name);
-    return {
-      id, name, level: "campaign", spend: 0, clicks: 0, impressions: 0, linkClicks: null, results: null, reach: null, ...crm,
-      children: [], accountId, face: p.face ?? faceInName(name), countries: p.geo && p.geo !== "LATAM" ? [p.geo] : [],
-    };
-  };
   for (const [key, crm] of orphan) {
     if (!something(crm)) continue;
     const name = key.slice(key.indexOf("|") + 1);
@@ -363,16 +403,7 @@ export async function loadReportTree(
   for (const n of nodes) { mark(n); if (campaignReach.has(n.id)) n.reach = campaignReach.get(n.id)!; }
 
   const accounts = [...new Set(nodes.map((n) => n.accountId).filter((a): a is string => Boolean(a)))];
-  const [{ data: cabStates }, { data: cabOwners }] = accounts.length ? await Promise.all([
-    db.from("wh_cabinet_states").select("account_id, name, status, last_status").in("account_id", accounts),
-    db.from("wh_account_owners").select("account_id, account_name").in("account_id", accounts),
-  ]) : [{ data: [] }, { data: [] }];
-  const cabState = new Map((cabStates ?? []).map((c) => [c.account_id as string, c]));
-  const ownerName = new Map((cabOwners ?? []).map((c) => [c.account_id as string, c.account_name as string | null]));
-  const cabinets = accounts.map((id) => {
-    const st = cabState.get(id);
-    return { accountId: id, name: (st?.name as string) || ownerName.get(id) || `act_${id}`, status: (st?.status as string) ?? null, lastStatus: (st?.last_status as string) ?? null };
-  });
+  const cabinets = await cabinetsOf(accounts);
 
   return {
     since, until, nodes, buyers, isBuyer: me.role === "buyer", cabinets, reachExact: since === until,

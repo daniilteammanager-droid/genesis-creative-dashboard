@@ -2,8 +2,8 @@ import { warehouse } from "@/lib/warehouse/read";
 import { resolveScope } from "@/lib/warehouse/accounts";
 import { loadTrafficReport, oldTextsOf, textKey } from "@/lib/traffic-report/load";
 import { addCrm, dimValue, geoName, lifeKey, lifeMap, metricsOf, noCrm, REST, stageOf, testLimit, type Cell, type CellCrm, type Stage, type Sums } from "@/lib/traffic-report/build";
-import { loadReportTree, type TreeNode } from "@/lib/warehouse/reportTree";
-import { loadCampaignDays } from "@/lib/warehouse/campaignDays";
+import { idleCampaigns, loadReportTree, type TreeNode } from "@/lib/warehouse/reportTree";
+import { everRan, loadCampaignDays } from "@/lib/warehouse/campaignDays";
 import { loadCreativeDetail } from "@/lib/warehouse/creativeDetail";
 import type { Sums as DetailSums } from "@/lib/creatives/detail";
 import { loadCheck, type CheckGroup } from "@/lib/warehouse/check";
@@ -41,7 +41,7 @@ type Tool = ToolDef<Ctx>;
 export const SERVER: ServerInfo = {
   name: "genesis-dashboard",
   title: "Genesis Dashboard",
-  version: "1.13.0",
+  version: "1.14.0",
   instructions: [
     "Дашборд Genesis: реклама Facebook и Telegram Ads и CRM Torro команды медиабаинга.",
     "Видно ровно то, что пользователь видит в дашборде: баер — только свои кабинеты и крео, владелец и тимлид — всю команду (параметр buyer — один баер по имени или коду b1).",
@@ -239,7 +239,7 @@ const getStats: Tool = {
 const getCampaigns: Tool = {
   name: "get_campaigns",
   title: "Кампании, адсеты, объявления",
-  description: "Кампании, адсеты или объявления за период — как дерево Live Manager: id (у объявления и адсета — ещё id кампании и адсета), кабинет, статус доставки Meta (effective_status: ACTIVE, PAUSED, IN_PROCESS — на проверке, WITH_ISSUES — с проблемами и т. п.; обновляется раз в час, вживую — get_live_state), когда создан в Meta, спенд, клики, клики по ссылке, подписки, клики на ленде, диалоги, квалы A–E, депы, ревенью, ROMI и цены. Torro без расхода в периоде тоже попадает (депы со старого трафика). Фильтры кабинета, гео, лица; постранично (offset). data_as_of — когда склад последний раз обновлялся. status_as_of — когда склад последний раз читал статус (раз в час; сразу после паузы — get_live_state). Кампании забаненных и пропавших кабинетов помечены account_status, фильтр status=ACTIVE их отсекает. created — день создания по Москве, у кампаний ещё first_spend — первый день спенда за всё время; days: true — у кампании цифры по дням периода (спенд, подписки, диалоги, депы, доход).",
+  description: "Кампании, адсеты или объявления за период — как дерево Live Manager: id (у объявления и адсета — ещё id кампании и адсета), кабинет, статус доставки Meta (effective_status: ACTIVE, PAUSED, IN_PROCESS — на проверке, WITH_ISSUES — с проблемами и т. п.; обновляется раз в час, вживую — get_live_state), когда создан в Meta, спенд, клики, клики по ссылке, подписки, клики на ленде, диалоги, квалы A–E, депы, ревенью, ROMI и цены. Torro без расхода в периоде тоже попадает (депы со старого трафика). Фильтры кабинета, гео, лица; постранично (offset). data_as_of — когда склад последний раз обновлялся. status_as_of — когда склад последний раз читал статус (раз в час; сразу после паузы — get_live_state). Кампании забаненных и пропавших кабинетов помечены account_status, фильтр status=ACTIVE их отсекает. created — день создания по Москве, у кампаний ещё first_spend — первый день спенда за всё время; days: true — у кампании цифры по дням периода (спенд, подписки, диалоги, депы, доход). Кампании без расхода в периоде есть в ответе, когда задан account, status или search; no_impressions: true — только те, у которых показов не было ещё ни разу: id оттуда годится для паузы в manage_campaigns.",
   inputSchema: {
     type: "object",
     properties: {
@@ -252,6 +252,7 @@ const getCampaigns: Tool = {
       face: { type: "string", description: "Лицо из имени кампании: ROMAN или RICKY." },
       offset: { type: "integer", description: "Сколько строк пропустить — следующая страница (more_rows покажет, сколько ещё)." },
       limit: { type: "integer", description: "Сколько строк вернуть, 1–300. По умолчанию 50." },
+      no_impressions: { type: "boolean", description: "Только level=campaign: только кампании, у которых ещё ни разу не было показов и расхода (по всей истории склада), новые — первыми. Вместе с account — все такие в одном кабинете, со status=ACTIVE — включённые в живых кабинетах. Страна и лицо у них — из имени." },
       days: { type: "boolean", description: "Только level=campaign: у кампании ещё и цифры по дням периода — спенд, подписки, диалоги, депы, доход (для правил «за последние N дней»)." },
     },
     additionalProperties: false,
@@ -262,9 +263,18 @@ const getCampaigns: Tool = {
     const buyer = await pickBuyer(me, a.buyer);
     const tree = await loadReportTree(me, since, until, buyer.id);
     const level = (["campaign", "adset", "ad"] as const).find((l) => l === str(a.level)) ?? "campaign";
-    const cab = new Map(tree.cabinets.map((c) => [c.accountId, c.name]));
+    const noImpr = a.no_impressions === true;
+    if (noImpr && level !== "campaign") throw new ToolError("no_impressions — только у кампаний (level=campaign)");
+    const search = str(a.search).toLowerCase(), status = str(a.status).toUpperCase();
+    const acc = str(a.account), country = str(a.country).toUpperCase(), face = str(a.face).toUpperCase();
+    // Дерево — только то, у чего в периоде есть расход или Torro. Спросили про кабинет, статус или имя — остальные кампании тоже нужны.
+    const idle = level === "campaign" && (noImpr || acc || status || search)
+      ? await idleCampaigns(me, buyer.id, new Set(noImpr ? [] : tree.nodes.map((n) => n.id)), { status: status || undefined, account: acc ? (id) => accountMatches(id, acc) : undefined })
+      : { nodes: [], cabinets: [] };
+    const cabinets = [...idle.cabinets, ...tree.cabinets];
+    const cab = new Map(cabinets.map((c) => [c.accountId, c.name]));
     // Кабинет забанен, закрыт или пропал — кампания в нём не крутится, даже если её статус ACTIVE (Артём, 28.11.2026).
-    const cabStatus = new Map(tree.cabinets.map((c) => [c.accountId, c.status]));
+    const cabStatus = new Map(cabinets.map((c) => [c.accountId, c.status]));
     const cabLive = (id: string | null | undefined) => { const st = id ? cabStatus.get(id) : null; return !st || LIVE_CABINET.has(st); };
     if (a.days === true && str(a.level) && str(a.level) !== "campaign") throw new ToolError("days — только у кампаний (level=campaign)");
     type Row = { n: TreeNode; campaign?: TreeNode; adset?: TreeNode };
@@ -273,12 +283,11 @@ const getCampaigns: Tool = {
       if (n.level === level) rows.push({ n, campaign, adset });
       for (const ch of n.children ?? []) walk(ch, n.level === "campaign" ? n : campaign, n.level === "adset" ? n : adset);
     };
-    tree.nodes.forEach((n) => walk(n));
-    const search = str(a.search).toLowerCase(), status = str(a.status).toUpperCase();
-    const acc = str(a.account), country = str(a.country).toUpperCase(), face = str(a.face).toUpperCase();
+    if (!noImpr) tree.nodes.forEach((n) => walk(n));
+    idle.nodes.forEach((n) => walk(n));
     // Гео и лицо — у кампании (у адсета и объявления — её же), как фильтры Live Manager.
     const top = (r: Row) => r.campaign ?? r.n;
-    const hit = rows.filter((r) => {
+    let hit = rows.filter((r) => {
       const { n } = r;
       return (!search || n.name.toLowerCase().includes(search) || n.id.includes(search)) &&
         (!status || ((n.lastStatus ?? "").toUpperCase() === status && (status !== "ACTIVE" || cabLive(n.accountId)))) &&
@@ -286,6 +295,7 @@ const getCampaigns: Tool = {
         (!country || (n.countries ?? top(r).countries ?? []).includes(country)) &&
         (!face || (n.face ?? top(r).face ?? "") === face);
     }).sort((x, y) => y.n.spend - x.n.spend);
+    if (noImpr) { const ran = await everRan(hit.map((r) => r.n.id)); hit = hit.filter((r) => !ran.has(r.n.id)); }
     const limit = limitOf(a.limit, 50, 300);
     const offset = Math.max(0, Number.isInteger(a.offset) ? (a.offset as number) : 0);
     const page = hit.slice(offset, offset + limit);
@@ -302,6 +312,9 @@ const getCampaigns: Tool = {
         const s: Sums = { spend: n.spend, impr: n.impressions, clicks: n.clicks, subs: n.subscribers ?? 0, dia: n.dialogs ?? 0, deps: n.depCount ?? 0, rev: n.depSum ?? 0 };
         const m = metrics(s);
         const e = ent.get(n.id), cd = daysOf?.get(n.id), st = n.accountId ? cabStatus.get(n.accountId) : null;
+        // Показов не было — цифр тоже: строка короткая, это токены баера.
+        if (noImpr) return { id: n.id, name: n.name, account_id: n.accountId, account_name: cab.get(n.accountId!), status: n.lastStatus ?? null,
+          account_status: st && st !== "ACTIVE" ? st : undefined, created: e?.created_time ? mskDay(new Date(e.created_time)) : undefined, countries: n.countries, face: n.face ?? undefined };
         return {
           id: n.id, name: n.name, campaign: campaign?.name, campaign_id: campaign?.id, adset: adset?.name, adset_id: adset?.id,
           account_id: n.accountId, account_name: n.accountId ? cab.get(n.accountId) : undefined,

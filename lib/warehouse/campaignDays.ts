@@ -28,6 +28,14 @@ export interface CampaignDays {
 const num = (v: unknown) => { const n = typeof v === "number" ? v : parseFloat(String(v ?? "0")); return Number.isFinite(n) ? n : 0; };
 const chunks = <T>(a: T[], n: number) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 
+// У каких кампаний хоть раз были показы или расход — по всей истории склада.
+export async function everRan(campaignIds: string[]): Promise<Set<string>> {
+  const db = warehouse();
+  const rows = await Promise.all(chunks(campaignIds, 300).map((part) => selectAll<{ campaign_id: string }>((from, to) => db.from("wh_campaign_days")
+    .select("campaign_id").in("campaign_id", part).or("impressions.gt.0,spend.gt.0").order("campaign_id").order("date").order("user_id").range(from, to))));
+  return new Set(rows.flat().map((r) => r.campaign_id));
+}
+
 export async function loadCampaignDays(me: Profile, campaignIds: string[], since: string, until: string): Promise<CampaignDays[]> {
   const ids = [...new Set(campaignIds.filter(Boolean))];
   if (!ids.length) return [];

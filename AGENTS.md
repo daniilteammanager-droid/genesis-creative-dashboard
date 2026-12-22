@@ -654,7 +654,9 @@ Decision 116. Свой Claude (сайт, приложение, телефон, C
   дата создания в Meta по Москве — `wh_entities.created_time`, миграция 061, `status_as_of` — когда склад читал статус (`seen_at`), квалы A–E,
   клики на ленде, id кампании и адсета у строк ниже, фильтры кабинета, гео и лица, постранично `offset`; `account_status` у кампаний забаненных,
   закрытых и пропавших кабинетов, фильтр `status=ACTIVE` их отсекает; у кампаний — `first_spend` и с `days: true` цифры по дням периода —
-  `loadCampaignDays` (`lib/warehouse/campaignDays.ts`, общая с автопаузой), Артём 28.11.2026), `get_deposits` (депы Torro по дням: день × кампания × крео, `wh_crm_pairs`), `refresh_now` («Обновить сейчас»:
+  `loadCampaignDays` (`lib/warehouse/campaignDays.ts`, общая с автопаузой), Артём 28.11.2026; кампании без расхода в периоде — когда задан
+  `account`, `status` или `search`, `no_impressions: true` — только те, у которых показов не было ни разу, с id для паузы: `idleCampaigns` в
+  `reportTree.ts` берёт их из `wh_entities`, `everRan` отсекает крутившиеся; только уровень кампаний, Артём 21.12.2026), `get_deposits` (депы Torro по дням: день × кампания × крео, `wh_crm_pairs`), `refresh_now` («Обновить сейчас»:
   `ingestForUser(…, "today")` одного баера, не чаще раза в 3 минуты),
   `get_creative` (модалка крео), `get_transcript` (`script` — текст из базы текстов Notion по bN + tN, Decision 138, `textFor`; `transcript` —
   точное имя, та же версия, иначе — как модалка: другая версия того же текста tN того же баера, `otherVersionTranscript` в `lib/ai/creo.ts`), `get_ai_analysis` (готовый разбор, новый не запускает), `get_check` (сегодня —
