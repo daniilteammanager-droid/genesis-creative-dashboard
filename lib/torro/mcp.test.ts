@@ -98,6 +98,7 @@ await assert.rejects(fetchDay(base, "ad_name", skewed("dep_count", -1, big)), /�
 // «Отчёт уже считается» — повторяем, как лимит. Текст — настоящий ответ Torro.
 assert.ok(rateLimited(new Error('Torro: {"error": "Этот отчёт статистики уже считается", "code": "busy", "retry_after": 2}')));
 assert.ok(!rateLimited(new Error("Torro не принял ключ")));
+assert.ok(rateLimited(new Error('Torro: {"error": "Одновременно выполняется не больше 3 вызовов инструментов на человека — этот вызов не выполнен. Подождите 5 с"}')));
 
 // Тайм-аут и «временно недоступна» — не лимит: связки пропускают объявление, а не ждут. Тексты — настоящие ответы.
 assert.ok(!rateLimited(new Error('Torro: {"error": "Инструмент не ответил за 25 с, ничего не изменено.", "code": "timeout"}')));
