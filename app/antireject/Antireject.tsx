@@ -67,7 +67,7 @@ export default function Antireject({ moderation = false }: { moderation?: boolea
   }
   async function uniq(adId: string) {
     setNote(null);
-    try { await post({ op: "start", adId, tail, frame }); setNote("В очереди — монтаж 7–10 минут, ход — во вкладке «Уникализация», новое видео встанет в объявление само"); }
+    try { await post({ op: "start", adId, tail, frame }); setNote("В очереди — монтаж 1–2 минуты, ход — во вкладке «Уникализация», новое видео встанет в объявление само"); }
     catch (e) { setNote((e as Error).message); }
   }
   async function scan() {

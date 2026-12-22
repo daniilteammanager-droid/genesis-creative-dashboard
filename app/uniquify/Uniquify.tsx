@@ -47,7 +47,7 @@ export default function Uniquify() {
     const r = await fetch("/api/antireject", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "start", tail, frame, ...(toLib && body.keys ? { version } : {}), ...body }) });
     const d = await r.json().catch(() => ({}));
     const n = Array.isArray(d.ids) ? d.ids.length : 1;
-    setNote(d.error ?? `${n > 1 ? `В очереди ${n} видео` : "В очереди"} — одно монтируется 10–15 минут, по одному. Место в очереди, ход и ссылка — ниже`);
+    setNote(d.error ?? `${n > 1 ? `В очереди ${n} видео` : "В очереди"} — одно монтируется 1–2 минуты, по одному. Место в очереди, ход и ссылка — ниже`);
     if (!d.error && body.keys) setPicked([]);
     load();
   }

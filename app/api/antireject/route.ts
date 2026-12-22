@@ -13,7 +13,7 @@ import { myLandings } from "@/lib/autoupload/options";
 // уникализация по объявлению или из библиотеки, задания с готовыми видео.
 // Баер видит своё, владелец и тимлид — всё. Замена ссылки, ФП и Multi-advertiser — и в
 // боте, и здесь (Decision 091), история событий, лендинги Torro, «Проверить сейчас».
-//   GET · POST { op: "start", adId? | key | keys[] (до 30, по заданию на каждое), tail, frame, version? (v70 — готовое в Медиатеку) }
+//   GET · POST { op: "start", adId? | key | keys[] (до 60, по заданию на каждое), tail, frame, version? (v70 — готовое в Медиатеку) }
 //        · { op: "options", adId, kind } · { op: "preview", adId, kind, value } · { op: "confirm", nonce } · { op: "scan" }
 
 export const maxDuration = 300;

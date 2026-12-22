@@ -9,7 +9,7 @@ import { findSource, originalKey, takenCodes } from "./source";
 import { libraryName, versionOf } from "./name";
 import { TYPES } from "./bot";
 
-// Запуск уникализации (Decision 076, 083, 091): по отклонённому объявлению, по видео своей Медиатеки (до 30 сразу)
+// Запуск уникализации (Decision 076, 083, 091): по отклонённому объявлению, по видео своей Медиатеки (до 60 сразу)
 // или повтор упавшего задания. Общий для страницы «Антиотклон» (/api/antireject, op=start) и AI-доступа (lib/mcp/antireject.ts).
 // Ошибка — с HTTP-статусом для роута; текст — для человека.
 //
@@ -62,7 +62,7 @@ export async function startUniq(me: Profile, b: { adId?: string; key?: string; k
     // Одно видео (key) или несколько сразу (keys) — по заданию на каждое, с одними настройками.
     const keys = [...new Set(b.keys?.length ? b.keys : b.key ? [b.key] : [])];
     if (!keys.length) throw new UniqError("Выбери видео из своей библиотеки", 400);
-    if (keys.length > 30) throw new UniqError("Не больше 30 видео за раз — очередь одна на всю команду", 400);
+    if (keys.length > 60) throw new UniqError("Не больше 60 видео за раз — очередь одна на всю команду", 400);
     const videos = new Map((await myCreatives(me)).filter((x) => x.kind === "video").map((x) => [x.key, x]));
     const foreign = keys.filter((k) => !videos.has(k));
     if (foreign.length) throw new UniqError(`Нет в твоей Медиатеке: ${foreign.map((k) => k.split("/").pop()).join(", ")}`, 400);
@@ -108,7 +108,7 @@ async function mustBeFree(rows: Row[], version: string): Promise<void> {
 
 // Место в общей очереди: воркер один, считается вместе с тем, что сейчас монтируется. Ожидание — примерно, по
 // JOB_MIN на задание. Для страницы и для AI.
-export const JOB_MIN = 12;
+export const JOB_MIN = 2;
 export async function queuePlaces(): Promise<Map<string, number>> {
   const [{ data: queue }, { count: busy }] = await Promise.all([
     db().from("video_variant_jobs").select("id").eq("status", "queued").order("created_at").limit(200),
