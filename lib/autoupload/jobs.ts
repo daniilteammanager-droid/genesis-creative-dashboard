@@ -24,7 +24,7 @@ export async function createJob(userId: string, plan: Plan, actorId = userId): P
 }
 
 // Сборка → план, как у страницы: кабинеты — живые, которые видит ключ залива (pourAccounts), креативы — только из своей
-// Медиатеки (ключ сверяется заново), DSA, которого нет в сборке, — личный баера, иначе кабинета в Meta (Decision 145),
+// Медиатеки (ключ сверяется заново), DSA, которого нет в сборке, — личный баера, иначе кабинета в Meta (Decision 146),
 // нейминг и проверки — buildPlan. Общий для /api/autoupload и AI-доступа (lib/mcp/autoupload.ts); там кабинеты уже проверены — known.
 export async function planFor(me: Profile, input: PlanInput, known?: PourAccount[]): Promise<Plan> {
   const pour = known ? { accounts: known, dead: [] } : await pourAccounts(me, input.accountIds ?? []);
@@ -125,7 +125,7 @@ export async function runOpenJobs(budgetMs: number): Promise<number> {
 
 // Продолжить упавший залив с места, где он встал (Decision 130: кончился лимит приложения — сменили ключ): что уже
 // создано, записано в state, следующий проход крона идёт дальше, как после временного сбоя. eu — вериф и DSA взамен тех, с которыми
-// Meta отказала (Decision 145): только кампаниям ЕС, где создано ещё не всё, — у созданных адсетов ничего не меняем.
+// Meta отказала (Decision 146): только кампаниям ЕС, где создано ещё не всё, — у созданных адсетов ничего не меняем.
 // Прежняя ошибка остаётся в state.errors: после продолжения видно, почему вставал.
 export async function resumeJob(userId: string, id: string, eu?: { general?: EuInput; byAccount?: Record<string, EuInput> }): Promise<number> {
   const { data } = await db().from("autoupload_jobs").select("plan, state, error").eq("id", id).eq("user_id", userId).eq("status", "failed").maybeSingle();

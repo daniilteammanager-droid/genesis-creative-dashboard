@@ -1,4 +1,4 @@
-// Автозалив, гео ЕС (Decision 145, ТЗ b1 22.12.2026; меняет Decision 143). Чистые функции, Meta и база — в options.ts и launch.ts.
+// Автозалив, гео ЕС (Decision 146, ТЗ b1 22.12.2026; меняет Decision 143). Чистые функции, Meta и база — в options.ts и launch.ts.
 //   DSA — dsa_beneficiary и dsa_payor, текст: рекламодатель и плательщик. В каждый адсет гео ЕС, всегда.
 //   Вериф — regional_regulated_categories ["VOLUNTARY_VERIFICATION"] и regional_regulation_identities с ID: только если баер его дал.
 // Дашборд ничего не подставляет и не запрещает: когда кабинету нужен вериф, решает Meta (отказ 3858634), баер даёт ID.

@@ -161,7 +161,7 @@ assert.equal(await advance(job, Date.now() + 60_000), true);
 assert.equal(uploads, 0);
 assert.equal(made.length, 12);                                                                  // 4 кампании, 4 адсета, 4 объявления
 assert.equal(new Set(made).size, 12);
-// Испания — DSA и вериф без SPAIN_FINSERV (Decision 145); Перу — без них. Адсет прочитан после создания: сохранилось то же.
+// Испания — DSA и вериф без SPAIN_FINSERV (Decision 146); Перу — без них. Адсет прочитан после создания: сохранилось то же.
 const esp = adsetBodies.get("ESP_BROAD")!, per = adsetBodies.get("PER_BROAD")!;
 assert.deepEqual([esp.get("dsa_beneficiary"), esp.get("dsa_payor")], ["Roman B.", "Roman B."]);
 assert.equal(esp.get("regional_regulated_categories"), '["VOLUNTARY_VERIFICATION"]');

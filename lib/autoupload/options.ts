@@ -77,7 +77,7 @@ async function graphGet<T>(token: string, path: string, params: Record<string, s
   return (await res.json().catch(() => ({}))) as T & { error?: { message?: string } };
 }
 
-// Кабинеты залива (Decision 146, 22.12.2026; Даниил: «ни разу не было, чтобы кто-то чужой кабинет заливал»). Не только
+// Кабинеты залива (Decision 147, 22.12.2026; Даниил: «ни разу не было, чтобы кто-то чужой кабинет заливал»). Не только
 // закреплённые за мной: любой, который видит ключ залива и который жив в Meta. Свои живые из склада — без запроса, остальные —
 // вживую ключом залива: новый кабинет закрепляется за баером первым прогоном склада, а заливать в него нужно сразу.
 export type PourAccount = { id: string; name: string; status: string; timezone: string | null };
@@ -117,7 +117,7 @@ export async function accountDetails(me: Profile, accountId: string) {
   return { pixels: px.data ?? [], pages: await accountPages(token, accountId) };
 }
 
-// ID верифа (Decision 145): сохранённые баером с подписью и найденные в адсетах кабинетов с днём последнего адсета.
+// ID верифа (Decision 146): сохранённые баером с подписью и найденные в адсетах кабинетов с днём последнего адсета.
 // Ни дефолта, ни имён: имя по ID Meta не отдаёт (код 100, подкод 33). Найденные — чтением адсетов, это лимит кабинета: по просьбе.
 export async function verifiedAdvertisers(me: Profile, accountIds: string[]) {
   if (!accountIds.length || accountIds.length > 20) throw new Error("Кабинеты — от 1 до 20");

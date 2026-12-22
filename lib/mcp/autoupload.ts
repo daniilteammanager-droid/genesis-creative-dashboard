@@ -141,7 +141,7 @@ export function setChildren(f: DraftForm) {
 async function planOf(me: Profile, a: Record<string, unknown>) {
   const form = await formFor(me, a);
   // Ссылки Torro нужны, только если у кампании нет своей: лишний раз Torro не трогаем.
-  // Кабинет — любой живой, который видит ключ залива (Decision 146): не закреплённый за баером проверяется вживую.
+  // Кабинет — любой живой, который видит ключ залива (Decision 147): не закреплённый за баером проверяется вживую.
   const [{ accounts, dead }, landings] = await Promise.all([
     pourAccounts(me, form.accountIds).catch((e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)); }),
     form.campaigns.some((c) => !c.landingUrl) ? myLandings(me).catch(() => []) : Promise.resolve([]),

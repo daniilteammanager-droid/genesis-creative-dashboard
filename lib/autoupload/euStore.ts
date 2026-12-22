@@ -4,7 +4,7 @@ import { uploadCred } from "./key";
 import { COUNTRY_ISO, type Plan, type PlanCampaign } from "./plan";
 import { euFields, euVerdict, type Dsa, type PlanEu } from "./eu";
 
-// Автозалив, гео ЕС (Decision 145): личный DSA баера и его сохранённые ID верифа (миграция 076), что знает о DSA и верифе
+// Автозалив, гео ЕС (Decision 146): личный DSA баера и его сохранённые ID верифа (миграция 076), что знает о DSA и верифе
 // сам кабинет в Meta, проверка «пропустит ли Meta» без создания (validate_only). Правила — eu.ts.
 // user_id — баер: джун заливает в его кабинеты и с его значениями (getSeat).
 

@@ -16,7 +16,7 @@ export const MARKERS = ["NEW", "EXP", "MIX"];
 export const ACTORS = ["ROMAN", "RICKY"];
 export const TARGETS = ["BROAD", "INT", "RETARGET"];
 export const CTAS = ["LEARN_MORE", "SIGN_UP", "MESSAGE_PAGE"];
-// Гео ЕС: DSA и вериф — eu.ts (Decision 145).
+// Гео ЕС: DSA и вериф — eu.ts (Decision 146).
 export { EU_GEOS } from "./eu";
 export type { EuInput, PlanEu } from "./eu";
 

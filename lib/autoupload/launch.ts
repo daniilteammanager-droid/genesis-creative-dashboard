@@ -47,7 +47,7 @@ export interface JobState {
   listed?: Record<string, boolean>; // кабинеты, чьи видео уже просмотрены
   blocked?: Record<string, string>; // кабинет → до какого времени не трогаем: кончился лимит запросов к нему
   // «кабинет|гео» → Meta не создала адсет ЕС (нет верифа, DSA или неверный ID): новые кампании этого гео в кабинете не создаём,
-  // остальное заливается; в конце — «Ошибка», resume_autoupload с верифом или DSA продолжает с этого места (Decision 145).
+  // остальное заливается; в конце — «Ошибка», resume_autoupload с верифом или DSA продолжает с этого места (Decision 146).
   euStop?: Record<string, { campaign: string; why: string; meta: string }>;
   errors?: string[];                // ошибки, после которых залив продолжили (resumeJob), последние 5
 }

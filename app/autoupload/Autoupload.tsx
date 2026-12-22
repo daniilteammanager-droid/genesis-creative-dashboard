@@ -43,7 +43,7 @@ const EMPTY: Draft = {
   campaigns: [newCampaign()], adsets: [newAdset()], omitted: [], overrides: {}, text: { primaryText: "", headline: "", description: "", cta: "LEARN_MORE" },
   eu: {},
 };
-// Черновик до 22.12.2026 мог хранить прежние значения по умолчанию (Guide Agadir, вериф HA HONG LUONG): их больше не подставляем (Decision 145).
+// Черновик до 22.12.2026 мог хранить прежние значения по умолчанию (Guide Agadir, вериф HA HONG LUONG): их больше не подставляем (Decision 146).
 const OLD_EU = new Set(["Guide Agadir", "1119054194334634"]);
 const cleanEu = (eu: Draft["eu"]) => Object.fromEntries(Object.entries(eu ?? {}).filter(([, v]) => v && !OLD_EU.has(String(v).trim())));
 function loadDraft(): Draft {

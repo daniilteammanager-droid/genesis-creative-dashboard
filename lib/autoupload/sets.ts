@@ -47,7 +47,7 @@ export interface DraftForm {
   oneToOne: boolean; abo: boolean; paused: boolean; campaigns: SetForm[]; adsets: SharedAdset[]; omitted: string[];
   overrides: Record<string, ChildOverride>; text: PlanInput["text"];
   eu?: EuInput;               // ЕС (Испания, Германия): DSA и вериф для кабинетов без своих значений; нет — без верифа, DSA личный или кабинета
-  euByAccount?: Record<string, EuInput>; // ЕС по кабинету (Decision 145)
+  euByAccount?: Record<string, EuInput>; // ЕС по кабинету (Decision 146)
 }
 
 // Форма → вход плана, как «Проверить сборку» на странице: кабинеты — только живые (alive), строки — rowsFor,

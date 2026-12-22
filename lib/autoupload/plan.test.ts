@@ -82,7 +82,7 @@ assert.ok(linkOf("https://academiabaques.com/sq3mgKyY").startsWith("https://acad
 assert.ok(linkOf("https://l.example/a").startsWith("https://l.example/a?b=5183&pixel=9&"));
 assert.throws(() => linkOf("http://academiabaques.com/l?x=1"), /https/);
 assert.ok(p.campaigns[0].landingUrl.includes("b=9567&pixel=9"), "без списка MVP — трекинг у всех, как было");
-// ЕС (Decision 145, ТЗ b1 22.12.2026): вериф — только если дали ID, DSA — всегда: сборка (кабинет → общее) → личное → кабинет.
+// ЕС (Decision 146, ТЗ b1 22.12.2026): вериф — только если дали ID, DSA — всегда: сборка (кабинет → общее) → личное → кабинет.
 const two = { ...input, accountIds: ["111", "222"], campaigns: [{ ...row, geo: "ESP" }] };
 const euOfPlan = (inp: PlanInput, defaults?: Parameters<typeof buildPlan>[4]) =>
   Object.fromEntries(buildPlan(inp, accounts, 9567, undefined, defaults).campaigns.map((c) => [`${c.accountId}|${c.geo}`, c.eu]));
