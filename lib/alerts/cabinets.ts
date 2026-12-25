@@ -39,6 +39,10 @@ interface CabinetRow {
   seen_at: string; changed_at: string; alerted_at: string | null; last_status: string | null; timezone: string | null; bm_id: string | null; bm_name: string | null;
 }
 
+// Кабинет больше не крутит: по таким судим, живы ли ещё кабинеты на BM.
+const DEAD = new Set(["DISABLED", "MISSING", "CLOSED", "PENDING_CLOSURE"]);
+const fell = (status: string) => status === "DISABLED" || status === "MISSING";
+
 // Платёжные проблемы — к ним кнопка оплаты в Meta.
 const PAYMENT = new Set(["UNSETTLED", "IN_GRACE_PERIOD"]);
 
@@ -67,6 +71,8 @@ export interface CabinetAlert {
   accountId: string;
   text: string;           // HTML
   payUrl: string | null;
+  state: CabinetState;    // новое состояние — по нему кабинеты одного BM собираются в одно сообщение
+  was: string;            // прежний статус
 }
 
 export interface MetaAccount {
@@ -126,11 +132,15 @@ function money(value: number, currency: string | null): string {
   }
 }
 
-function alertText(next: CabinetState, prev: CabinetState, at: Date): string {
+const whenOf = (at: Date) =>
+  at.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+const reasonOf = (code: number) => DISABLE_REASON[code] ?? `код ${code}`;
+const bmLabel = (bm: Bm) => escapeHtml(bm.name || bm.id);
+
+function alertText(next: CabinetState, prev: CabinetState, at: Date, bmAlive: boolean): string {
   const heading = PROBLEM[next.status] ?? (prev.status === "MISSING" ? "✅ Кабинет снова доступен" : "✅ Проблема кабинета снята");
-  const when = at.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   const reason = next.status === "DISABLED" && next.disableReason
-    ? `Причина Meta: ${DISABLE_REASON[next.disableReason] ?? `код ${next.disableReason}`}`
+    ? `Причина Meta: ${reasonOf(next.disableReason)}`
     : null;
   const balance = PAYMENT.has(next.status) && next.balance !== null
     ? `${next.prepay ? "Остаток предоплаты" : "К оплате"}: ${money(next.balance, next.currency)}`
@@ -142,10 +152,69 @@ function alertText(next: CabinetState, prev: CabinetState, at: Date): string {
     `<b>${heading}</b>`,
     label(next),
     `ID: <code>${next.accountId}</code>`,
+    next.bm ? `БМ: ${bmLabel(next.bm)}${fell(next.status) && !bmAlive ? " — живых кабинетов на нём не осталось" : ""}` : null,
     `Статус: ${next.status} (было ${prev.status})`,
     reason, balance, missing,
-    `Обнаружено: ${when} МСК`,
+    `Обнаружено: ${whenOf(at)} МСК`,
   ].filter(Boolean).join("\n");
+}
+
+// Кабинеты, упавшие за один прогон, — одним сообщением на BM (просьба Артёма b1, 24.12.2026: «уведомления про баны БМа»).
+// Поля «BM забанен» у Meta нет, поэтому судим по кабинетам, и причин у пачки три (сверено на падениях за 45 дней):
+//  - живых на BM не осталось — похоже на бан BM (живых не было и до прогона, заблокированные просто пропали, — не новый бан);
+//  - живые есть — BM жив, упала часть кабинетов (агентство забрало шару);
+//  - кабинеты пропали сразу на трёх и более BM — это потеря доступа (ключ, профиль), а не бан каждого.
+// Один упавший кабинет, BM неизвестен (Dolphin, FB Tool), платёжные и возвраты — прежним сообщением.
+const LOST_BMS = 3;
+const LIST = 20;   // лимит сообщения Telegram — 4096 знаков
+
+export function groupByBm(
+  alerts: CabinetAlert[], aliveBms: Set<string>, ownerOf: (accountId: string) => string | null | undefined, at: Date = new Date()
+): CabinetAlert[] {
+  const by = <T>(xs: T[], key: (x: T) => string) => {
+    const m = new Map<string, T[]>();
+    for (const x of xs) (m.get(key(x)) ?? m.set(key(x), []).get(key(x))!).push(x);
+    return m;
+  };
+  const list = (rows: string[]) => [...rows.slice(0, LIST), rows.length > LIST ? `…и ещё ${rows.length - LIST}` : null];
+  const message = (group: CabinetAlert[], lines: (string | null)[]): CabinetAlert =>
+    ({ ...group[0], payUrl: null, text: [...lines, `Обнаружено: ${whenOf(at)} МСК`].filter(Boolean).join("\n") });
+
+  const candidates = alerts.filter((a) => a.state.bm && fell(a.state.status));
+  const grouped = new Set<CabinetAlert>();
+  const out: CabinetAlert[] = [];
+  const send = (group: CabinetAlert[], lines: (string | null)[]) => {
+    for (const a of group) grouped.add(a);
+    out.push(message(group, lines));
+  };
+
+  for (const mine of by(candidates, (a) => ownerOf(a.accountId) ?? "").values()) {
+    const missing = mine.filter((a) => a.state.status === "MISSING");
+    const lost = by(missing, (a) => a.state.bm!.id);
+    if (lost.size >= LOST_BMS) {
+      send(missing, [
+        `<b>🔑 Разом пропали кабинеты на нескольких БМах: ${lost.size}</b>`,
+        "Похоже на потерю доступа, а не на бан каждого БМа: проверь ключ Meta и профиль.",
+        ...list([...lost.values()].map((g) => `• ${bmLabel(g[0].state.bm!)} — кабинетов: ${g.length}${aliveBms.has(g[0].state.bm!.id) ? "" : ", живых не осталось"}`)),
+      ]);
+    }
+    for (const g of by(mine.filter((a) => !grouped.has(a)), (a) => a.state.bm!.id).values()) {
+      if (g.length < 2) continue;
+      const bm = g[0].state.bm!;
+      const alive = aliveBms.has(bm.id);
+      const ban = !alive && g.some((a) => !DEAD.has(a.was));
+      send(g, [
+        ban ? "<b>🚨 Похоже, забанили БМ</b>" : `<b>⚠️ На одном БМе упало сразу несколько кабинетов: ${g.length}</b>`,
+        `БМ: ${bmLabel(bm)}`,
+        `ID БМа: <code>${bm.id}</code>`,
+        alive ? "Сам БМ, похоже, жив: на нём есть рабочие кабинеты."
+          : ban ? `Упало кабинетов: ${g.length}, живых на нём не осталось.` : "Живых кабинетов на нём не было и до этого.",
+        ban && g.every((a) => a.state.status === "MISSING") ? "Кабинеты пропали, а не заблокированы: так бывает и когда забрали доступ к БМу." : null,
+        ...list(g.map((a) => `• ${label(a.state)} — ${a.state.status === "MISSING" ? "пропал" : `заблокирован${a.state.disableReason ? `: ${reasonOf(a.state.disableReason)}` : ""}`}`)),
+      ]);
+    }
+  }
+  return [...out, ...alerts.filter((a) => !grouped.has(a))];
 }
 
 // Чистая функция: что записать и о чём сообщить. Алерт — только на смену статуса,
@@ -155,7 +224,7 @@ export function diffCabinets(
   seen: CabinetState[],
   complete: boolean | ((accountId: string) => boolean),
   at: Date = new Date()
-): { states: CabinetState[]; alerts: CabinetAlert[] } {
+): { states: CabinetState[]; alerts: CabinetAlert[]; aliveBms: Set<string> } {
   const states = new Map<string, CabinetState>();
   for (const s of seen) states.set(s.accountId, s);
   // Пропавшие объявляем, только если их прочитали полностью (см. шапку файла).
@@ -164,10 +233,19 @@ export function diffCabinets(
     if (!states.has(id) && p.status !== "MISSING" && sure(id)) states.set(id, { ...p, status: "MISSING" });
   }
 
+  // На каких BM ещё есть живые кабинеты — у всей команды; непрочитанный сейчас (упал ключ) держит прежний статус.
+  const bmOfId = (s: CabinetState) => s.bm ?? prev.get(s.accountId)?.bm ?? null;
+  const aliveBms = new Set<string>();
+  for (const s of new Map([...prev, ...states]).values()) {
+    const bm = bmOfId(s);
+    if (bm && !DEAD.has(s.status)) aliveBms.add(bm.id);
+  }
+
   const alerts: CabinetAlert[] = [];
   // Пустое прошлое — первый прогон: только запоминаем.
   if (prev.size > 0) {
-    for (const next of states.values()) {
+    for (const s of states.values()) {
+      const next = { ...s, bm: bmOfId(s) };
       const p = prev.get(next.accountId);
       if (!p || p.status === next.status) continue;
       const problem = next.status in PROBLEM;
@@ -175,7 +253,8 @@ export function diffCabinets(
       if (!problem && !recovered) continue;
       alerts.push({
         accountId: next.accountId,
-        text: alertText(next, p, at),
+        text: alertText(next, p, at, !next.bm || aliveBms.has(next.bm.id)),
+        state: next, was: p.status,
         // Через Ads Manager, а не billing_hub: у Артёма стоял billing_hub/payment_settings,
         // и он открывал просто Facebook без кабинета (проверено 24.10.2026).
         payUrl: PAYMENT.has(next.status)
@@ -184,7 +263,7 @@ export function diffCabinets(
       });
     }
   }
-  return { states: [...states.values()], alerts };
+  return { states: [...states.values()], alerts, aliveBms };
 }
 
 const FIELDS = "id,name,account_status,disable_reason,currency,balance,is_prepay_account,timezone_name";
@@ -320,6 +399,7 @@ export async function checkCabinets(buyerTokens: Keyed[], dolphinTokens: Keyed[]
   const prev = new Map<string, CabinetState>(prevRows.map((r) => [r.account_id, {
     accountId: r.account_id, name: r.name, status: r.status, disableReason: r.disable_reason,
     currency: r.currency, balance: r.balance === null ? null : Number(r.balance), prepay: r.prepay,
+    bm: r.bm_id ? { id: r.bm_id, name: r.bm_name } : null,
   }]));
 
   const owners = await selectAll<{ account_id: string; owner_user_id: string | null }>((from, to) =>
@@ -332,7 +412,7 @@ export async function checkCabinets(buyerTokens: Keyed[], dolphinTokens: Keyed[]
 
   const now = new Date();
   const complete = failedTokens === 0;
-  const { states, alerts } = diffCabinets(prev, [...seen.values()], (id) => {
+  const { states, alerts, aliveBms } = diffCabinets(prev, [...seen.values()], (id) => {
     const owner = ownerOf.get(id);
     return complete || (Boolean(owner) && !failedUsers.has(owner!));
   }, now);
@@ -365,7 +445,7 @@ export async function checkCabinets(buyerTokens: Keyed[], dolphinTokens: Keyed[]
     if (e) throw new Error(`wh_cabinet_states: ${e.message}`);
   }
 
-  const sent = await deliver(alerts.map((a) => ({
+  const sent = await deliver(groupByBm(alerts, aliveBms, (id) => ownerOf.get(id), now).map((a) => ({
     accountId: a.accountId,
     text: a.text,
     extra: a.payUrl ? { reply_markup: { inline_keyboard: [[{ text: "💳 Открыть оплату в Meta", url: a.payUrl }]] } } : undefined,

@@ -13,7 +13,7 @@ export interface TelegramEvent {
 }
 
 export const EVENTS: TelegramEvent[] = [
-  { key: "cabinet_status", label: "Статус кабинетов", hint: "заблокирован, пропал, grace period, unsettled и обратно", ready: true },
+  { key: "cabinet_status", label: "Статус кабинетов", hint: "заблокирован, пропал, grace period, unsettled и обратно; упало несколько на одном БМе — одним сообщением: похоже на бан БМа", ready: true },
   { key: "cabinet_balance", label: "Баланс и оплата", hint: "баланс кабинета и ссылка на оплату в Meta", ready: false },
   { key: "ad_rejected", label: "Отклонённые объявления", hint: "причина отклонения и ссылка на объявление", ready: true },
   { key: "autocheck", label: "Чек по расписанию", hint: "живой чек за сегодня в выбранное время", ready: true },
